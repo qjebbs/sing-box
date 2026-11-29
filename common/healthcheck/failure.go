@@ -48,83 +48,16 @@ func nearFailureWeightAt(at time.Time, now time.Time) float64 {
 }
 
 // longRunFailure is the state of FAILR_LONG = F(τ_L) of the docs: how often the node has
-// failed over the last few longFailureTimeConstant, as a continuous-time exponential
-// estimate. It outlives the window: a window can be clean while the node is not reliable,
-// and the checks it holds cannot tell a node that fails in bursts from one that failed once
-// and recovered.
-//
-// It is weighted by wall-clock time rather than by check: the weight of a check is
-// exp(-age/τ), which is the only weighting under which two stretches of time can be added.
-// A check folds in as
-//
-//	decay = exp(-Δt / τ_L)
-//	S'    = decay*S + f
-//	W'    = decay*W + 1
-//	FAILR_LONG = S / W
-//
-// so a run of checks a few seconds apart moves the estimate by the time it covers, not by
-// the number of checks in it. The rate of a node that has been failing for a minute is one
-// minute of a τ_L-long memory, however many probes that minute held.
-//
-// It is not thread safe, like the storage that holds it.
+// failed over the last few longFailureTimeConstant, estimated in wall-clock time. It is the
+// failure share of longRunShare: it counts one event, the failed check, and it is read as a
+// point estimate; the error of the share is not used, so its state is the two sums alone.
 type longRunFailure struct {
-	// sum is S(τ_L), the weighted number of failed checks, and weight W(τ_L), the weighted
-	// number of all checks, including the prior; their ratio is the estimate. Keeping the
-	// two apart is what lets a cold start carry the prior rather than start from one check.
-	sum    float64
-	weight float64
-	// at is when the estimate was last brought forward. A zero at means nothing has been
-	// observed yet and weight is still the prior alone.
-	at time.Time
+	longRunShare
 }
 
 // observe folds one check in.
 func (f *longRunFailure) observe(at time.Time, failed bool) {
-	outcome := 0.0
-	if failed {
-		outcome = 1
-	}
-	if f.at.IsZero() {
-		f.weight = failurePrior
-		f.at = at
-	}
-	decay := decayedWeight(at.Sub(f.at), longFailureTimeConstant)
-	f.sum = decay*f.sum + outcome
-	f.weight = decay*f.weight + 1
-	f.at = at
-}
-
-// rate returns the estimate: FAILR_LONG = F(τ_L) = S / W.
-func (f *longRunFailure) rate() float64 {
-	if f.weight <= 0 {
-		return 0
-	}
-	return f.sum / f.weight
-}
-
-// estimate returns S(τ_L), W(τ_L) and the time they were brought forward to, which is the
-// whole of the state: the next observe folds a check into them by decaying and adding.
-// Nothing has been observed while at is zero, which is the state of a fresh estimate.
-func (f *longRunFailure) estimate() (sum float64, weight float64, at time.Time) {
-	return f.sum, f.weight, f.at
-}
-
-// restore sets the estimate back to a stored one. It reports false when the state is not one
-// observe could have produced: a weight without a time, a sum larger than the weight, or a
-// time in the future.
-//
-// An estimate this run has already brought forward is newer than any record: the record would
-// undo the checks it has folded in since, so it is left alone. Reading the same record twice is
-// then nothing.
-func (f *longRunFailure) restore(sum float64, weight float64, at time.Time) bool {
-	if at.IsZero() || weight <= 0 || sum < 0 || sum > weight || time.Since(at) < -time.Minute {
-		return false
-	}
-	if !f.at.IsZero() && !at.After(f.at) {
-		return false
-	}
-	f.sum, f.weight, f.at = sum, weight, at
-	return true
+	f.longRunShare.observe(at, failed, longFailureTimeConstant, failurePrior)
 }
 
 // ReplayFailureRateLong returns FAILR_LONG the storage would hold after the checks, which are

@@ -17,7 +17,11 @@ type Storage struct {
 	// time. It outlives the window too: a window can be clean while the node is not
 	// reliable, see longRunFailure.
 	failures longRunFailure
-	stats    Stats
+	// bad is how often the node fell short of what it can do over the last few hours,
+	// failures included. It outlives the window like failures, and is the BAD the idle
+	// score counts, see longRunBad.
+	bad   longRunBad
+	stats Stats
 	// suspended is set by an out of band check that failed, see Update, and cleared by
 	// the first check that passes. It is not part of the window: the window is what the
 	// interval measured, this is what the connections the node carried have shown.
@@ -58,7 +62,14 @@ func (s *Storage) State(now time.Time) (adapter.HealthState, bool) {
 		state.FailureLongWeight = weight
 		state.FailureLongAt = at
 	}
-	return state, filled || !state.FailureLongAt.IsZero()
+	bad, badAt := s.bad.estimate()
+	if !badAt.IsZero() && now.Sub(badAt) < badStateTimeout {
+		state.BadLongSum = bad.Sum
+		state.BadLongWeight = bad.Weight
+		state.BadLongSquare = bad.Square
+		state.BadLongAt = badAt
+	}
+	return state, filled || !state.FailureLongAt.IsZero() || !state.BadLongAt.IsZero()
 }
 
 // restoreState puts a stored state back. The slots go back into the windows they came from,
@@ -78,6 +89,12 @@ func (s *Storage) restoreState(state adapter.HealthState, now time.Time) bool {
 	}
 	if !state.FailureLongAt.IsZero() && now.Sub(state.FailureLongAt) < failureStateTimeout {
 		if s.failures.restore(state.FailureLongSum, state.FailureLongWeight, state.FailureLongAt) {
+			restored = true
+		}
+	}
+	if !state.BadLongAt.IsZero() && now.Sub(state.BadLongAt) < badStateTimeout {
+		bad := ShareEstimate{Sum: state.BadLongSum, Weight: state.BadLongWeight, Square: state.BadLongSquare}
+		if s.bad.restore(bad, state.BadLongAt) {
 			restored = true
 		}
 	}
@@ -133,6 +150,7 @@ func (s *Storage) Put(d RTT) {
 	at := now()
 	s.history.Push(History{Time: at, Delay: d})
 	s.failures.observe(at, d == Failed)
+	s.bad.observe(at, s.badCheck(at, d))
 	if d != Failed {
 		s.suspended = false
 		// The baseline is filled here, from the check itself, and not from a round of them
@@ -157,6 +175,19 @@ func (s *Storage) putBaseline(at time.Time, d RTT) {
 	s.baseline.Put(at, d)
 }
 
+// badCheck reports whether a check is bad for BAD, see longRunBad. A failure is bad without
+// a delay to compare. A successful check is bad when it is slower than twice the floor the
+// node had when the check arrived: the floor is read before the check is written, so a
+// check that sets a new best is not bad by construction, and a check that is merely slow is
+// compared with what the node could do before it, not with what it happened to do.
+func (s *Storage) badCheck(at time.Time, d RTT) bool {
+	if d == Failed {
+		return true
+	}
+	floor, loaded := s.baseline.RTT(at)
+	return loaded && d > floor*badCheckMultiple
+}
+
 // Update updates the last history, which is what a check the connections asked for does:
 // it replaces the latest result instead of adding one, so the sampling stays as even as the
 // interval made it. The result is the answer to the question the failed connections raised,
@@ -170,6 +201,7 @@ func (s *Storage) Update(d RTT) {
 	// a check the connections asked for is evidence about the node like any other: it is
 	// the second half of what a failed connection already said
 	s.failures.observe(at, d == Failed)
+	s.bad.observe(at, s.badCheck(at, d))
 	if d != Failed {
 		s.putBaseline(at, d)
 	}

@@ -49,17 +49,12 @@ func idlePressure(node *Node) float64 {
 // cannot enter is the depth: a failure has no delay, and giving it the timeout would let one
 // of thirty checks outweigh every difference in queueing.
 //
-// The share is over the attempts rather than over the ones that worked, so a node that fails
-// often cannot hide behind the checks that succeeded.
+// The share is the long-run estimate over τ_B, not the window's share: a window of ten
+// checks moves its count by a tenth, which is 50 points of the score and one tolerance,
+// while the estimate moves by the fraction of τ_B the check covers. See
+// healthcheck.Stats.BadRate.
 func idleBadShare(node *Node) float64 {
-	bad := 0.0
-	if node.All > 0 {
-		bad = float64(node.Bad) / float64(node.All)
-	}
-	// The sum can exceed one: Bad is a share of the checks that worked and the failure
-	// share is of the attempts, and the long-run estimate stands in for failures the
-	// window does not hold. The score is a share, so it is capped at one.
-	return math.Min(1, bad+node.FailureRate())
+	return node.Stats.BadRate()
 }
 
 // idleScore is idle_score of the docs: the depth and the frequency of the queueing, added
@@ -106,11 +101,10 @@ func IdleTerms(node *Node) (pressure float32, badShare float32) {
 // the floor the queueing is measured against, the jitter its band is sized by, and how
 // often the checks fell short.
 //
-// The share is the one the score counts, see idleBadShare: the bad checks of the window
-// plus the failed ones, or the long-run failure rate where that is larger. It is printed
-// as a share rather than as a count because that is what the score reads, and because the
-// failures the node's record remembers are not in the window: no count of the window could
-// state them.
+// The share is the one the score counts, see idleBadShare: BAD over τ_B, failures included.
+// It is printed as a share rather than as a count because that is what the score reads, and
+// because the failures and the checks older than the window are not in it: no count of the
+// window could state them.
 func idleStats(node *Node) string {
 	return "FLOOR=" + node.floorString() + " JIT=" + node.jitterString() + " BAD=" + idleBadShareString(node)
 }
@@ -134,20 +128,18 @@ func idleNoise(node *Node) healthcheck.RTT {
 }
 
 // idleError is the error of idleScore: the depth is a median divided by the floor, so its
-// error is the error of a median over the floor; the frequency is a share, so its error is
-// the error of a share. The two are combined by their variance and scaled with the score.
+// error is the error of a median over the floor; the frequency is BAD, so its error is the
+// error of a weighted share. The two are combined by their variance and scaled with the
+// score.
 //
 // The spread of the samples is used here rather than the jitter, the opposite of idleNoise:
 // this is how wrong the score of a known node can be, and the band, which has to stay
 // narrow enough to tell nodes apart, is the one read off the jitter.
 //
-// The frequency is read as one share of the window: the bad checks and the failed ones are
-// disjoint outcomes of the same checks, so the covariance of the two shares cancels and what
-// is left is the error of a single share over All. The failure part is age-weighted, so its
-// effective sample size is a little smaller than All and this error is a little too narrow;
-// when the long-run estimate is the larger of the two it stands for many more checks than the
-// window holds at a short interval, and the error is then taken too wide. Both are absorbed
-// by the band the allowance is capped at, see Keep.
+// The frequency error is the weighted error of BAD, √( BAD(1−BAD)·Q/W² ), not the error of
+// a window share over All: BAD is estimated over τ_B, and the checks it holds are not the
+// window's. A hand-built statistics with no long-run estimate falls back to the window,
+// see healthcheck.Stats.BadStandardError.
 //
 // The share is clamped at one, and the error of a share at one is zero: a node that saturates
 // it is reported as perfectly certain. Only a node scoring at least half the scale can get
@@ -159,8 +151,7 @@ func idleError(node *Node) float64 {
 	}
 	n := float64(node.Stats.Succeeded())
 	depthError := float64(medianToError) * float64(node.ScaleRTT(node.Stats.Spread)) / floor / math.Sqrt(n)
-	bad := idleBadShare(node)
-	frequencyError := idleBadWeight * math.Sqrt(bad*(1-bad)/math.Max(float64(node.All), 1))
+	frequencyError := idleBadWeight * node.Stats.BadStandardError()
 	return idleScale * math.Hypot(depthError, frequencyError)
 }
 
@@ -179,13 +170,14 @@ func idleError(node *Node) float64 {
 // check itself, so it is read by its delay instead, see idleScore.
 //
 // The failures are not priced in, because the score is not a time the node costs: it is a
-// share, and can be close to zero. They are counted as bad checks instead, see Stats.Bad.
+// share, and can be close to zero. They are counted as bad checks instead, see
+// Stats.BadLong.
 //
 // The frequency does not widen the band, see idleNoise: a node that may be keeping up with
 // the best is a node worth waiting for, but a node that may be falling behind is not a node
-// worth trying. Uncertainty about a share cannot buy either one, and at ten checks it is
-// large enough to be worth more than the share itself: the half-width would double on the
-// rounds where the best node happens to catch one bad check.
+// worth trying. Uncertainty about a share cannot buy either one. BAD is estimated over τ_B
+// so its error is small, but the band still describes the reading of the delay alone; a node
+// that may be falling behind is not made equally good by the error of its BAD.
 func NewIdleObjective(options option.LoadBalancePickOptions) *ScoreObjective {
 	objective := newScoreObjective(options, DefaultIdleTolerance)
 	objective.name = ObjectiveIdle

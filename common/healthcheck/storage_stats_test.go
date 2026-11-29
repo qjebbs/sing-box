@@ -335,6 +335,8 @@ func assertStats(t *testing.T, name string, want, got healthcheck.Stats) {
 	want.FailureRateLong = got.FailureRateLong
 	want.FailureNear = got.FailureNear
 	want.FailureNearTotal = got.FailureNearTotal
+	// BAD is wall-clock weighted like the failure estimate; it has tests of its own.
+	want.BadLong = got.BadLong
 	if !reflect.DeepEqual(want, got) {
 		t.Fatalf("[%s] want: %v, got: %v", name, want, got)
 	}
@@ -351,7 +353,7 @@ func TestStatsWeighsFailuresByAge(t *testing.T) {
 		{Time: now.Add(-time.Minute), Delay: healthcheck.Failed},
 		{Time: now.Add(-6 * time.Minute), Delay: healthcheck.Failed},
 	}
-	stats := healthcheck.StatsOf(checks, 0, false, time.Time{}, 0)
+	stats := healthcheck.StatsOf(checks, 0, false, time.Time{}, 0, healthcheck.ShareEstimate{})
 	want := math.Exp(-1.0/5.0) + math.Exp(-6.0/5.0)
 	if math.Abs(stats.FailureNear-want) > 1e-9 {
 		t.Fatalf("want the weighted failures %v, got %v", want, stats.FailureNear)
@@ -362,7 +364,7 @@ func TestStatsWeighsFailuresByAge(t *testing.T) {
 		{Time: now, Delay: healthcheck.Failed},
 		{Time: now.Add(-time.Minute), Delay: 100},
 	}
-	freshStats := healthcheck.StatsOf(fresh, 0, false, time.Time{}, 0)
+	freshStats := healthcheck.StatsOf(fresh, 0, false, time.Time{}, 0, healthcheck.ShareEstimate{})
 	if freshStats.FailureNear != 1 {
 		t.Fatalf("want a fresh failure to weigh one, got %v", freshStats.FailureNear)
 	}
@@ -376,7 +378,7 @@ func TestStatsWeighsFailuresByAge(t *testing.T) {
 		{Time: now, Delay: healthcheck.Failed},
 		{Time: now.Add(-time.Minute), Delay: healthcheck.Failed},
 	}
-	fullStats := healthcheck.StatsOf(full, 0, false, time.Time{}, 0)
+	fullStats := healthcheck.StatsOf(full, 0, false, time.Time{}, 0, healthcheck.ShareEstimate{})
 	if share := fullStats.FailureRate(); share != 1 {
 		t.Fatalf("want a fully failed window to read one, got %v", share)
 	}
@@ -410,13 +412,13 @@ func TestStatsOfMatchesStorage(t *testing.T) {
 
 	checks := s.All()
 	floor := stats.Floor
-	got := healthcheck.StatsOf(checks, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks))
+	got := healthcheck.StatsOf(checks, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks), stats.BadLong)
 	assertStats(t, "StatsOf() - whole history", stats, got)
 
 	// A window of the most recent checks, measured against the same baseline: every
 	// statistic has to come from that window and nothing else.
 	window := checks[:4]
-	got = healthcheck.StatsOf(window, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks))
+	got = healthcheck.StatsOf(window, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks), stats.BadLong)
 	if got.All != 4 {
 		t.Fatalf("want 4 checks in the window, got %d", got.All)
 	}
@@ -430,14 +432,14 @@ func TestStatsOfMatchesStorage(t *testing.T) {
 
 	// Without a baseline the frequency term has nothing to measure against, so it stays
 	// zero rather than counting every check as bad.
-	got = healthcheck.StatsOf(checks, 0, false, stats.Expires, healthcheck.ReplayFailureRateLong(checks))
+	got = healthcheck.StatsOf(checks, 0, false, stats.Expires, healthcheck.ReplayFailureRateLong(checks), healthcheck.ShareEstimate{})
 	if got.Bad != 0 || got.Floor != 0 {
 		t.Fatalf("want no baseline and no bad checks, got floor %v and %d bad", got.Floor, got.Bad)
 	}
 
 	// An empty window has nothing to say, not a zero measurement.
-	if !reflect.DeepEqual(healthcheck.StatsOf(nil, floor, true, stats.Expires, 0), healthcheck.Stats{}) {
-		t.Fatalf("want empty statistics, got %v", healthcheck.StatsOf(nil, floor, true, stats.Expires, 0))
+	if !reflect.DeepEqual(healthcheck.StatsOf(nil, floor, true, stats.Expires, 0, healthcheck.ShareEstimate{}), healthcheck.Stats{}) {
+		t.Fatalf("want empty statistics, got %v", healthcheck.StatsOf(nil, floor, true, stats.Expires, 0, healthcheck.ShareEstimate{}))
 	}
 }
 

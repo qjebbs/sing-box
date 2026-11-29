@@ -3,11 +3,12 @@ package adapter
 import "time"
 
 // HealthState is what a health check keeps across rounds, the part the sampling window does
-// not hold: the floor of the node and how often it has failed over the last few hours.
+// not hold: the floor of the node, how often it has failed, and how often it fell short of
+// what it can do, over the last few hours.
 //
-// It is what a cache file stores per node, so the two estimates survive a restart. A zero
+// It is what a cache file stores per node, so the three estimates survive a restart. A zero
 // field means there is nothing to keep: a node whose floor was never measured, or whose
-// failures are older than the estimate remembers.
+// failures and bad checks are older than the estimates remember.
 type HealthState struct {
 	// Floors holds one value per slot of the day, in milliseconds like a sample, in the order
 	// the check indexes them. A slot the node has not been measured in holds zero, which no
@@ -27,6 +28,15 @@ type HealthState struct {
 	FailureLongSum    float64   `json:"failure_long_sum,omitzero"`
 	FailureLongWeight float64   `json:"failure_long_weight,omitzero"`
 	FailureLongAt     time.Time `json:"failure_long_at,omitzero"`
+
+	// BadLongSum is B(τ_B), BadLongWeight W(τ_B), BadLongSquare Q(τ_B), and BadLongAt when
+	// the estimate was last brought forward: the state of BAD, see
+	// healthcheck.longRunBad. The three sums are kept apart because BAD and its error are
+	// read from them directly.
+	BadLongSum    float64   `json:"bad_long_sum,omitzero"`
+	BadLongWeight float64   `json:"bad_long_weight,omitzero"`
+	BadLongSquare float64   `json:"bad_long_square,omitzero"`
+	BadLongAt     time.Time `json:"bad_long_at,omitzero"`
 }
 
 // HealthStateStore is implemented by a cache file that keeps HealthState across restarts.

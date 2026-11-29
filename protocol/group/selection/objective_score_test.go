@@ -1,6 +1,7 @@
 package selection_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/sagernet/sing-box/common/healthcheck"
@@ -264,6 +265,28 @@ func TestLeastLoadScore(t *testing.T) {
 				t.Fatalf("want %v, got %v", testCase.want, got)
 			}
 		})
+	}
+}
+
+func TestLeastLoadScoreUsesTheLongRunBad(t *testing.T) {
+	t.Parallel()
+	// The window holds four bad checks of ten, but BAD is estimated over τ_B and is 10%:
+	// 60% over the floor plus 0.5 × 10% is 650, not the 800 the window alone would give.
+	objective := selection.NewIdleObjective(option.LoadBalancePickOptions{})
+	node := &selection.Node{Status: selection.StatusQualified, Stats: healthcheck.Stats{
+		Floor: 100, Median: 160, All: 10, Bad: 4,
+		BadLong: healthcheck.ShareEstimate{Sum: 1, Weight: 10, Square: 10},
+	}}
+	if got := objective.Score(node); got != 650 {
+		t.Fatalf("want the long-run share to score 650, got %v", got)
+	}
+	pressure, badShare := selection.IdleTerms(node)
+	if pressure != 0.6 || math.Abs(float64(badShare)-0.1) > 1e-6 {
+		t.Fatalf("want 0.6 and 0.1, got %v and %v", pressure, badShare)
+	}
+	wantError := math.Sqrt(0.1 * 0.9 / 10)
+	if got := node.Stats.BadStandardError(); math.Abs(got-wantError) > 1e-12 {
+		t.Fatalf("want the weighted error %v, got %v", wantError, got)
 	}
 }
 

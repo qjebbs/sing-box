@@ -304,13 +304,18 @@ func (s WindowSeries) checksStrided(offset int, size WindowSize) []*healthcheck.
 }
 
 // statsOf prices a window of the history the way a round is priced: against the baseline
-// the node has now, with what is known about when it was measured, and the failure estimate
-// of the checks older than the window, which are the two inputs the storage keeps outside
-// its window.
+// the node has now, with what is known about when it was measured, and the failure and BAD
+// estimates of the checks older than the window, which are the inputs the storage keeps
+// outside its window.
+//
+// BAD is the node's current estimate rather than one replayed at the window: a check is bad
+// by the floor the node had when it arrived, and the history does not keep that floor. The
+// estimate is the same for every window of the node, so it does not decide which window
+// predicts better; it is the share the group would have scored the window with now.
 func (s WindowSeries) statsOf(checks []*healthcheck.History, longRun float64) healthcheck.Stats {
 	// the expiry of the window is left to zero: it is what makes the storage recompute its
 	// statistics, and the score reads none of it
-	return healthcheck.StatsOf(checks, s.Node.Stats.Floor, s.Node.Stats.FloorBefore, time.Time{}, longRun)
+	return healthcheck.StatsOf(checks, s.Node.Stats.Floor, s.Node.Stats.FloorBefore, time.Time{}, longRun, s.Node.Stats.BadLong)
 }
 
 // longRunAt returns the failure estimate the storage held when the check at offset was the

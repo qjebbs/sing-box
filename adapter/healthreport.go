@@ -110,8 +110,10 @@ type HealthNode struct {
 	// serving the report, the first one at its local midnight. A zero means the slot has no
 	// measurement; absent when no baseline is available.
 	Floors []uint16 `json:"floors,omitempty"`
-	// Bad is how many of the checks came out slower than twice the floor, the frequency
-	// the idle objective counts next to the depth.
+	// Bad is how many of the checks in the window came out slower than twice the floor.
+	// BadShare is BAD over τ_B, the frequency the idle objective actually counts next to
+	// the depth; it includes the failures and outlives the window, so it is not Bad over
+	// All.
 	Bad *int `json:"bad,omitempty"`
 	// Pressure is how much longer the node waits than at its floor, as a share of it, and
 	// BadShare the share of the checks that were bad: the two terms of the idle score,

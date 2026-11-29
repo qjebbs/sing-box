@@ -23,10 +23,11 @@ func Timeout() RTT {
 //
 // The fields carry the names of docs/configuration/shared/node-rating.md: All = ALL,
 // Median = MED, Jitter = JIT, MeanDeviation = DEV, Floor = FLOOR, Spread = sd(x),
-// DeviationSpread = sd(d), and Bad counts the checks above badCheckMultiple × FLOOR that
-// BAD reads as a share. The failure fields are FailureNear = FAIL_NEAR and
-// FailureNearTotal = W(τ_N) over the window, FailureRateNear is FAILR_NEAR = F(τ_N),
-// FailureRateLong is FAILR_LONG = F(τ_L), and FailureRate is
+// DeviationSpread = sd(d), and Bad counts the checks above badCheckMultiple × FLOOR in the
+// window. BadLong is BAD = B(τ_B) / W(τ_B), the same count over the long horizon, failures
+// included; it is the share the idle score reads. The failure fields are FailureNear =
+// FAIL_NEAR and FailureNearTotal = W(τ_N) over the window, FailureRateNear is
+// FAILR_NEAR = F(τ_N), FailureRateLong is FAILR_LONG = F(τ_L), and FailureRate is
 // FAILR = max(FAILR_NEAR, FAILR_LONG).
 type Stats struct {
 	All  int // total number of health checks
@@ -58,8 +59,14 @@ type Stats struct {
 	FloorBefore bool
 	// Bad is how many of the successful checks came out slower than
 	// badCheckMultiple times the floor, the ones that are not merely noisy but queueing.
-	// Their share is the frequency the idle objective counts, next to the depth.
+	// It describes the window; the share the idle objective counts is BadLong, which
+	// outlives the window and includes the failures.
 	Bad int
+	// BadLong is BAD of the docs: the weighted share of the checks that were bad or
+	// failed over τ_B, with the sums that give its error. A window can be clean while the
+	// node has been falling short for an hour, so this is what the score reads rather than
+	// Bad over All, see longRunBad.
+	BadLong ShareEstimate
 	// FailureNear is FAIL_NEAR of the docs: S(τ_N), the sum of exp(-(t - tᵢ)/τ_N) over the
 	// failed checks of the window, τ_N = 5 minutes. A failure that just happened is 1, it
 	// decays with age, and a burst adds up. It is the numerator of FailureRateNear and what
@@ -147,10 +154,12 @@ func (s *Storage) refreshStats(now time.Time) {
 	latest, loaded := s.history.At(0)
 	if !loaded || now.Sub(latest.Time) > s.options.Validity {
 		floor, _ := s.baseline.RTT(now)
+		bad, _ := s.bad.estimate()
 		s.stats = Stats{
 			Floor:           floor,
 			Suspended:       s.suspended,
 			FailureRateLong: s.failures.rate(),
+			BadLong:         bad,
 		}
 		return
 	}
@@ -181,7 +190,8 @@ func (s *Storage) refreshStats(now time.Time) {
 	// is the statistics, and the floor outlives it. It is read even when the window is too
 	// short to describe the node, because a restored floor is what a restart must not wait for.
 	floor, _ := s.baseline.RTT(now)
-	s.stats = statsOf(len(delays)+fail, fail, latest.Delay, expiresAt, delays, floor, s.floorBefore, s.failures.rate(), failureNear, failureNearTotal)
+	bad, _ := s.bad.estimate()
+	s.stats = statsOf(len(delays)+fail, fail, latest.Delay, expiresAt, delays, floor, s.floorBefore, s.failures.rate(), bad, failureNear, failureNearTotal)
 	s.stats.Suspended = s.suspended
 }
 
@@ -196,9 +206,15 @@ func (s *Storage) refreshStats(now time.Time) {
 // of zero means the node has none yet, and Bad stays zero.
 //
 // failureRateLong is the failure estimate of the checks older than this window, see
-// ReplayFailureRateLong: it is the one statistic a window does not carry, and passing it in
-// keeps a window measured here priced the way the group priced it.
-func StatsOf(checks []*History, floor RTT, floorBefore bool, expires time.Time, failureRateLong float64) Stats {
+// ReplayFailureRateLong: it is the one failure statistic a window does not carry, and
+// passing it in keeps a window measured here priced the way the group priced it.
+//
+// badLong is BAD of the node, see longRunBad. It is passed in for the same reason, and it
+// cannot be replayed from the window: the floor each check was compared against is not kept
+// with the check, so a window does not know which of its checks were bad when they arrived.
+// A zero estimate falls back to the window's own Bad and failure rate, which is all a
+// window built by hand can know.
+func StatsOf(checks []*History, floor RTT, floorBefore bool, expires time.Time, failureRateLong float64, badLong ShareEstimate) Stats {
 	if len(checks) == 0 {
 		return Stats{}
 	}
@@ -218,11 +234,11 @@ func StatsOf(checks []*History, floor RTT, floorBefore bool, expires time.Time, 
 			delays = append(delays, check.Delay)
 		}
 	}
-	return statsOf(len(checks), fail, checks[0].Delay, expires, delays, floor, floorBefore, failureRateLong, failureNear, failureNearTotal)
+	return statsOf(len(checks), fail, checks[0].Delay, expires, delays, floor, floorBefore, failureRateLong, badLong, failureNear, failureNearTotal)
 }
 
 // statsOf builds the statistics of a window of checks from the delays that succeeded.
-func statsOf(all int, fail int, latest RTT, expires time.Time, delays []RTT, floor RTT, floorBefore bool, failureRateLong float64, failureNear float64, failureNearTotal float64) Stats {
+func statsOf(all int, fail int, latest RTT, expires time.Time, delays []RTT, floor RTT, floorBefore bool, failureRateLong float64, badLong ShareEstimate, failureNear float64, failureNearTotal float64) Stats {
 	var bad int
 	if floor > 0 {
 		// Counted before newStats, which replaces the delays with their distances to the
@@ -232,6 +248,7 @@ func statsOf(all int, fail int, latest RTT, expires time.Time, delays []RTT, flo
 	stats := newStats(all, fail, latest, expires, delays)
 	stats.Floor, stats.Bad = floor, bad
 	stats.FloorBefore = floor > 0 && floorBefore
+	stats.BadLong = badLong
 	stats.FailureNear = failureNear
 	stats.FailureNearTotal = failureNearTotal
 	stats.FailureRateLong = failureRateLong
@@ -413,6 +430,39 @@ func (s Stats) FailureRateNear() float64 {
 // estimate stands alone.
 func (s Stats) FailureRate() float64 {
 	return math.Min(1, math.Max(s.FailureRateLong, s.FailureRateNear()))
+}
+
+// BadRate returns BAD of the docs: the weighted share of the checks that were bad or failed
+// over τ_B, see BadLong. It is what the idle score counts, not the window's Bad over All: a
+// window of ten checks can move that share by a tenth, which is half the tolerance, while
+// this estimate moves by the fraction of τ_B the check covers.
+//
+// Statistics built by hand carry no long-run estimate. For them the window's own bad count
+// and failure rate stand in, which is all a window alone can know; production statistics
+// always carry BadLong, even when no check has been observed yet, because the prior is
+// there.
+func (s Stats) BadRate() float64 {
+	if s.BadLong.Weight > 0 {
+		return s.BadLong.Rate()
+	}
+	if s.All <= 0 {
+		return 0
+	}
+	return math.Min(1, float64(s.Bad)/float64(s.All)+s.FailureRate())
+}
+
+// BadStandardError returns SE(BAD) of the docs: the error of BadRate, taken from the
+// weighted sums when the long-run estimate is there, and from the window's equal-weight
+// share when it is not, see BadRate.
+func (s Stats) BadStandardError() float64 {
+	if s.BadLong.Weight > 0 {
+		return s.BadLong.StandardError()
+	}
+	if s.All <= 0 {
+		return 0
+	}
+	rate := s.BadRate()
+	return math.Sqrt(rate * (1 - rate) / float64(s.All))
 }
 
 // Cost returns COST of the docs, what an attempt costs on average, which is what a group
