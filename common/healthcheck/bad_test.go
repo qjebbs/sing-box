@@ -127,26 +127,19 @@ func TestStateCarriesBad(t *testing.T) {
 	}
 }
 
-func TestStatsBadRatePrefersTheLongRun(t *testing.T) {
+func TestStatsBadRateReadsTheLongRun(t *testing.T) {
 	t.Parallel()
-	// A hand-built window has no long-run estimate: its own count is all it knows.
-	window := Stats{All: 10, Bad: 4}
-	if rate := window.BadRate(); math.Abs(rate-0.4) > 1e-12 {
-		t.Fatalf("want the window share 0.4, got %v", rate)
+	// The window no longer carries a bad count of its own: a statistics with no long-run
+	// record reads no bad checks, however many checks the window holds.
+	if rate := (Stats{All: 10}).BadRate(); rate != 0 {
+		t.Fatalf("want no bad share without a record, got %v", rate)
 	}
-	wantError := math.Sqrt(0.4 * 0.6 / 10)
-	if err := window.BadStandardError(); math.Abs(err-wantError) > 1e-12 {
-		t.Fatalf("want the window error %v, got %v", wantError, err)
-	}
-
-	// A long-run estimate overrides the window even when the two disagree: it is the share
-	// the score reads, and the window cannot state the failures and the checks before it.
-	window.BadLong = ShareEstimate{Sum: 1, Weight: 10, Square: 10}
-	if rate := window.BadRate(); math.Abs(rate-0.1) > 1e-12 {
+	stats := Stats{BadLong: ShareEstimate{Sum: 1, Weight: 10, Square: 10}}
+	if rate := stats.BadRate(); math.Abs(rate-0.1) > 1e-12 {
 		t.Fatalf("want the long-run share 0.1, got %v", rate)
 	}
-	wantError = math.Sqrt(0.1 * 0.9 / 10)
-	if err := window.BadStandardError(); math.Abs(err-wantError) > 1e-12 {
+	wantError := math.Sqrt(0.1 * 0.9 / 10)
+	if err := stats.BadStandardError(); math.Abs(err-wantError) > 1e-12 {
 		t.Fatalf("want the long-run error %v, got %v", wantError, err)
 	}
 }

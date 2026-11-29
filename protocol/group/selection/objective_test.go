@@ -39,7 +39,8 @@ func TestNodeLinesStats(t *testing.T) {
 	// The statistics every objective is read with are the same, and each objective adds
 	// the ones it ranks by: what it does not read, it does not print.
 	stats := healthcheck.Stats{
-		All: 9, Latest: 332, Median: 336, Floor: 184, Jitter: 6, MeanDeviation: 10, Bad: 1,
+		All: 9, Latest: 332, Median: 336, Floor: 184, Jitter: 6, MeanDeviation: 10,
+		BadLong: healthcheck.ShareEstimate{Sum: 1, Weight: 9, Square: 9},
 	}
 	nodes := func() []*selection.Node {
 		node := &selection.Node{Status: selection.StatusQualified, Stats: stats}
@@ -108,16 +109,22 @@ func TestNodeLinesShowsTheFrequencyIdleCounts(t *testing.T) {
 			// nothing worked: the whole window fell short
 			name:   "never answered",
 			status: selection.StatusDead,
-			stats:  healthcheck.Stats{All: 9, Fail: 9, FailureNear: 9, Floor: 184},
-			want:   "[probe] LAST=None MED=None FLOOR=184ms JIT=None BAD=100% SCORE=15.00s FAIL=9/9 SELECTED",
+			stats: healthcheck.Stats{
+				All: 9, Fail: 9, FailureNear: 9, Floor: 184,
+				BadLong: healthcheck.ShareEstimate{Sum: 9, Weight: 9, Square: 9},
+			},
+			want: "[probe] LAST=None MED=None FLOOR=184ms JIT=None BAD=100% SCORE=15.00s FAIL=9/9 SELECTED",
 		},
 		{
-			// the window is clean, but the node fails in bursts: the long-run rate is part
-			// of the share, so it is not lost between two rounds
+			// the window is clean, but the node fails in bursts: BAD carries the long-run
+			// failures, so it is not lost between two rounds
 			name:   "clean window, unreliable node",
 			status: selection.StatusQualified,
-			stats:  healthcheck.Stats{All: 9, Latest: 332, Median: 336, Floor: 184, Jitter: 6, FailureRateLong: 0.25},
-			want:   "LAST=332ms MED=336ms FLOOR=184ms JIT=6ms BAD=25% SCORE=",
+			stats: healthcheck.Stats{
+				All: 9, Latest: 332, Median: 336, Floor: 184, Jitter: 6, FailureRateLong: 0.25,
+				BadLong: healthcheck.ShareEstimate{Sum: 2.5, Weight: 10, Square: 10},
+			},
+			want: "LAST=332ms MED=336ms FLOOR=184ms JIT=6ms BAD=25% SCORE=",
 		},
 	}
 	for _, testCase := range testCases {

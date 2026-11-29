@@ -11,7 +11,7 @@ import (
 // cleanWindow is a node whose window holds no failure: that is what the failure gate asks
 // of every node a group can select, whatever the window says about the rest of its record.
 func cleanWindow() healthcheck.Stats {
-	return healthcheck.Stats{All: 10, Median: 150, Floor: 140, Jitter: 5, Bad: 0}
+	return healthcheck.Stats{All: 10, Median: 150, Floor: 140, Jitter: 5}
 }
 
 func scored(t *testing.T, objective selection.Objective, stats healthcheck.Stats) healthcheck.RTT {
@@ -31,6 +31,7 @@ func TestLongRunFailureRateRanksACleanUnreliableNodeLower(t *testing.T) {
 	steady := cleanWindow()
 	bursty := cleanWindow()
 	bursty.FailureRateLong = 0.25
+	bursty.BadLong = healthcheck.ShareEstimate{Sum: 2.5, Weight: 10, Square: 10}
 	for _, objective := range []selection.Objective{
 		selection.NewQuickObjective(option.LoadBalancePickOptions{}),
 		selection.NewIdleObjective(option.LoadBalancePickOptions{}),

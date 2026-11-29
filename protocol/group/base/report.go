@@ -224,18 +224,17 @@ func (g *Group) nodeReport(node *selection.Node, selected bool) adapter.HealthNo
 		Floor:     optionalRTT(node.Floor),
 		Floors:    g.HealthCheck.Storage.Floors(node.Tag()),
 	}
+	pressure, badShare := selection.IdleTerms(node)
+	if node.Stats.All > 0 {
+		// BAD counts failures too, so it is there for a node nothing has succeeded on.
+		report.BadShare = &badShare
+	}
 	if node.Stats.Succeeded() > 0 {
 		report.Latest = optionalRTT(node.Latest)
 		report.Median = optionalRTT(node.Median)
-		report.Average = optionalRTT(node.Average)
-		report.Min = optionalRTT(node.Min)
-		report.Max = optionalRTT(node.Max)
 		report.Jitter = optionalRTT(node.Jitter)
 		report.MeanDeviation = optionalRTT(node.MeanDeviation)
-		report.Bad = &node.Bad
-		pressure, badShare := selection.IdleTerms(node)
 		report.Pressure = &pressure
-		report.BadShare = &badShare
 		report.Spread = optionalRTT(node.Spread)
 		report.DeviationSpread = optionalRTT(node.DeviationSpread)
 	}

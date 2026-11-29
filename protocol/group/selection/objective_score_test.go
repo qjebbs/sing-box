@@ -174,17 +174,17 @@ func TestLeastSort(t *testing.T) {
 
 func TestLeastPingUsesMedian(t *testing.T) {
 	t.Parallel()
-	// Node 1 is spiky: one bad round dragged its average up while its typical RTT
-	// stayed low. Median ranks it first, the average would rank it last.
+	// Node 1 is spiky: a large spread but a low typical RTT. quick ranks it first,
+	// because it reads the median and the jitter, not the spread.
 	spiky := &selection.Node{
 		Index:  1,
 		Status: selection.StatusQualified,
-		Stats:  healthcheck.Stats{All: 10, Average: 600, Median: 160},
+		Stats:  healthcheck.Stats{All: 10, Spread: 600, Median: 160, Jitter: 10},
 	}
 	steady := &selection.Node{
 		Index:  2,
 		Status: selection.StatusQualified,
-		Stats:  healthcheck.Stats{All: 10, Average: 520, Median: 500},
+		Stats:  healthcheck.Stats{All: 10, Spread: 20, Median: 500, Jitter: 10},
 	}
 	nodes := []*selection.Node{steady, spiky}
 	selected := selection.Filter(selection.NewQuickObjective(option.LoadBalancePickOptions{}), nodes)
@@ -244,13 +244,22 @@ func TestLeastLoadScore(t *testing.T) {
 		// because both are 60% over what the node can do
 		{name: "far but the same share", stats: healthcheck.Stats{Floor: 2500, Median: 4000, Jitter: 90, All: 10}, want: 600},
 		// 60% over, and four of the ten checks fell to twice the floor: 600 + 0.5 × 400
-		{name: "bad checks", stats: healthcheck.Stats{Floor: 100, Median: 160, Bad: 4, All: 10}, want: 800},
+		{name: "bad checks", stats: healthcheck.Stats{
+			Floor: 100, Median: 160, All: 10,
+			BadLong: healthcheck.ShareEstimate{Sum: 4, Weight: 10, Square: 10},
+		}, want: 800},
 		// two failures of ten attempts: each counts as one bad check, so the frequency term
 		// gains 0.5 × 2/10 = 0.1 of the scale, and the depth is untouched
-		{name: "failures", stats: healthcheck.Stats{Floor: 100, Median: 160, All: 10, Fail: 2, FailureNear: 2, FailureNearTotal: 10}, want: 700},
+		{name: "failures", stats: healthcheck.Stats{
+			Floor: 100, Median: 160, All: 10, Fail: 2,
+			BadLong: healthcheck.ShareEstimate{Sum: 2, Weight: 10, Square: 10},
+		}, want: 700},
 		// the failures cannot enter the depth: a node that answers slowly but always is
 		// scored by its median, however many attempts failed
-		{name: "failures do not deepen", stats: healthcheck.Stats{Floor: 100, Median: 160, All: 10, Fail: 5, FailureNear: 5, FailureNearTotal: 10}, want: 850},
+		{name: "failures do not deepen", stats: healthcheck.Stats{
+			Floor: 100, Median: 160, All: 10, Fail: 5,
+			BadLong: healthcheck.ShareEstimate{Sum: 5, Weight: 10, Square: 10},
+		}, want: 850},
 		{name: "at its floor", stats: healthcheck.Stats{Floor: 160, Median: 160, All: 10}, want: healthcheck.Millisecond},
 		{name: "never succeeded", stats: healthcheck.Stats{All: 10, Fail: 10}, want: 15000},
 		{name: "never checked", stats: healthcheck.Stats{}, want: 0},
@@ -270,11 +279,10 @@ func TestLeastLoadScore(t *testing.T) {
 
 func TestLeastLoadScoreUsesTheLongRunBad(t *testing.T) {
 	t.Parallel()
-	// The window holds four bad checks of ten, but BAD is estimated over τ_B and is 10%:
-	// 60% over the floor plus 0.5 × 10% is 650, not the 800 the window alone would give.
+	// BAD is the long-run share, 10%: 60% over the floor plus 0.5 × 10% is 650.
 	objective := selection.NewIdleObjective(option.LoadBalancePickOptions{})
 	node := &selection.Node{Status: selection.StatusQualified, Stats: healthcheck.Stats{
-		Floor: 100, Median: 160, All: 10, Bad: 4,
+		Floor: 100, Median: 160, All: 10,
 		BadLong: healthcheck.ShareEstimate{Sum: 1, Weight: 10, Square: 10},
 	}}
 	if got := objective.Score(node); got != 650 {
@@ -530,7 +538,10 @@ func TestLeastLoadBandIgnoresBadShare(t *testing.T) {
 	}
 	stalled := &selection.Node{
 		Status: selection.StatusQualified,
-		Stats:  healthcheck.Stats{All: 10, Floor: 100, Median: 130, Jitter: 8, Bad: 4},
+		Stats: healthcheck.Stats{
+			All: 10, Floor: 100, Median: 130, Jitter: 8,
+			BadLong: healthcheck.ShareEstimate{Sum: 4, Weight: 10, Square: 10},
+		},
 	}
 	objective := selection.NewIdleObjective(option.LoadBalancePickOptions{})
 	band := func(node *selection.Node) healthcheck.RTT {

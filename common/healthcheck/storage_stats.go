@@ -23,10 +23,9 @@ func Timeout() RTT {
 //
 // The fields carry the names of docs/configuration/shared/node-rating.md: All = ALL,
 // Median = MED, Jitter = JIT, MeanDeviation = DEV, Floor = FLOOR, Spread = sd(x),
-// DeviationSpread = sd(d), and Bad counts the checks above badCheckMultiple × FLOOR in the
-// window. BadLong is BAD = B(τ_B) / W(τ_B), the same count over the long horizon, failures
-// included; it is the share the idle score reads. The failure fields are FailureNear =
-// FAIL_NEAR and FailureNearTotal = W(τ_N) over the window, FailureRateNear is
+// DeviationSpread = sd(d), and BadLong is BAD = B(τ_B) / W(τ_B), the weighted share of the
+// checks that were bad or failed over τ_B. The failure fields are FailureNear = FAIL_NEAR
+// and FailureNearTotal = W(τ_N) over the window, FailureRateNear is
 // FAILR_NEAR = F(τ_N), FailureRateLong is FAILR_LONG = F(τ_L), and FailureRate is
 // FAILR = max(FAILR_NEAR, FAILR_LONG).
 type Stats struct {
@@ -57,15 +56,10 @@ type Stats struct {
 	// check itself — and no delay statistics to fall back on either. It is only set when
 	// there is a floor.
 	FloorBefore bool
-	// Bad is how many of the successful checks came out slower than
-	// badCheckMultiple times the floor, the ones that are not merely noisy but queueing.
-	// It describes the window; the share the idle objective counts is BadLong, which
-	// outlives the window and includes the failures.
-	Bad int
 	// BadLong is BAD of the docs: the weighted share of the checks that were bad or
 	// failed over τ_B, with the sums that give its error. A window can be clean while the
-	// node has been falling short for an hour, so this is what the score reads rather than
-	// Bad over All, see longRunBad.
+	// node has been falling short for an hour, so this is the only share of bad checks the
+	// score reads, see longRunBad.
 	BadLong ShareEstimate
 	// FailureNear is FAIL_NEAR of the docs: S(τ_N), the sum of exp(-(t - tᵢ)/τ_N) over the
 	// failed checks of the window, τ_N = 5 minutes. A failure that just happened is 1, it
@@ -83,10 +77,7 @@ type Stats struct {
 	// longRunFailure. Fail over All describes the checks the sampling read; this describes
 	// the node. FailureRate reads it together with the window and takes the larger.
 	FailureRateLong float64
-	Average         RTT // average RTT of all health checks
 	Median          RTT // median RTT of all health checks
-	Max             RTT // maximum RTT of all health checks
-	Min             RTT // minimum RTT of all health checks
 	Latest          RTT // latest RTT of all health checks
 
 	// Suspended reports that the node was checked because its connections were failing, and
@@ -203,7 +194,7 @@ func (s *Storage) refreshStats(now time.Time) {
 // it is passed in, together with floorBefore: whether a floor was already measured when the
 // latest successful check of this window arrived, see Stats.FloorBefore. A window replayed
 // off a stored floor is read the same way — the floor was there before those checks. A floor
-// of zero means the node has none yet, and Bad stays zero.
+// of zero means the node has none yet.
 //
 // failureRateLong is the failure estimate of the checks older than this window, see
 // ReplayFailureRateLong: it is the one failure statistic a window does not carry, and
@@ -212,8 +203,7 @@ func (s *Storage) refreshStats(now time.Time) {
 // badLong is BAD of the node, see longRunBad. It is passed in for the same reason, and it
 // cannot be replayed from the window: the floor each check was compared against is not kept
 // with the check, so a window does not know which of its checks were bad when they arrived.
-// A zero estimate falls back to the window's own Bad and failure rate, which is all a
-// window built by hand can know.
+// A zero estimate reads no bad checks.
 func StatsOf(checks []*History, floor RTT, floorBefore bool, expires time.Time, failureRateLong float64, badLong ShareEstimate) Stats {
 	if len(checks) == 0 {
 		return Stats{}
@@ -239,36 +229,14 @@ func StatsOf(checks []*History, floor RTT, floorBefore bool, expires time.Time, 
 
 // statsOf builds the statistics of a window of checks from the delays that succeeded.
 func statsOf(all int, fail int, latest RTT, expires time.Time, delays []RTT, floor RTT, floorBefore bool, failureRateLong float64, badLong ShareEstimate, failureNear float64, failureNearTotal float64) Stats {
-	var bad int
-	if floor > 0 {
-		// Counted before newStats, which replaces the delays with their distances to the
-		// median, see deviationOf.
-		bad = countAbove(delays, floor*badCheckMultiple)
-	}
 	stats := newStats(all, fail, latest, expires, delays)
-	stats.Floor, stats.Bad = floor, bad
+	stats.Floor = floor
 	stats.FloorBefore = floor > 0 && floorBefore
 	stats.BadLong = badLong
 	stats.FailureNear = failureNear
 	stats.FailureNearTotal = failureNearTotal
 	stats.FailureRateLong = failureRateLong
 	return stats
-}
-
-// badCheckMultiple is 2 of the docs in BAD, how much slower than the floor a check has to
-// be to count as bad: at twice the fastest the node has been, the wait has not grown by a
-// jitter, it has been doubled.
-const badCheckMultiple = 2
-
-// countAbove returns how many of the values are greater than limit.
-func countAbove(values []RTT, limit RTT) int {
-	count := 0
-	for _, value := range values {
-		if value > limit {
-			count++
-		}
-	}
-	return count
 }
 
 // newStats returns the statistics of the values, all of the checks they are a part of,
@@ -283,28 +251,14 @@ func newStats(all int, fail int, latest RTT, expires time.Time, values []RTT) St
 	if len(values) == 0 {
 		return stats
 	}
-	// the values are kept in milliseconds, sum them as int to not overflow
-	sum := 0
-	min := RTT(math.MaxUint16)
-	for _, delay := range values {
-		sum += int(delay)
-		if min > delay {
-			min = delay
-		}
-		if stats.Max < delay {
-			stats.Max = delay
-		}
-	}
-	stats.Average = RTT(sum / len(values))
 	stats.Median = medianOf(values)
-	stats.Min = min
 	if len(values) < 2 {
 		// a single check says nothing about how much the node varies, we assume it is
 		// half of its delay. Without it a node whose one check came out low would look
 		// like the steadiest one there is, and be picked over the nodes that are
 		// measured.
-		stats.Jitter = stats.Average / 2
-		stats.MeanDeviation = stats.Average / 2
+		stats.Jitter = values[0] / 2
+		stats.MeanDeviation = values[0] / 2
 		return stats
 	}
 	stats.Spread = standardDeviationOf(values)
@@ -433,36 +387,21 @@ func (s Stats) FailureRate() float64 {
 }
 
 // BadRate returns BAD of the docs: the weighted share of the checks that were bad or failed
-// over τ_B, see BadLong. It is what the idle score counts, not the window's Bad over All: a
-// window of ten checks can move that share by a tenth, which is half the tolerance, while
-// this estimate moves by the fraction of τ_B the check covers.
+// over τ_B, see BadLong. It is what the idle score counts: a window of ten checks can move
+// an equal-weight share by a tenth, which is half the tolerance, while this estimate moves
+// by the fraction of τ_B the check covers.
 //
-// Statistics built by hand carry no long-run estimate. For them the window's own bad count
-// and failure rate stand in, which is all a window alone can know; production statistics
-// always carry BadLong, even when no check has been observed yet, because the prior is
-// there.
+// The storage carries BadLong once a check has been observed, even for a fresh node: the
+// first observation folds in the prior. Statistics built outside the storage may carry
+// none, and read zero.
 func (s Stats) BadRate() float64 {
-	if s.BadLong.Weight > 0 {
-		return s.BadLong.Rate()
-	}
-	if s.All <= 0 {
-		return 0
-	}
-	return math.Min(1, float64(s.Bad)/float64(s.All)+s.FailureRate())
+	return s.BadLong.Rate()
 }
 
 // BadStandardError returns SE(BAD) of the docs: the error of BadRate, taken from the
-// weighted sums when the long-run estimate is there, and from the window's equal-weight
-// share when it is not, see BadRate.
+// weighted sums of BadLong.
 func (s Stats) BadStandardError() float64 {
-	if s.BadLong.Weight > 0 {
-		return s.BadLong.StandardError()
-	}
-	if s.All <= 0 {
-		return 0
-	}
-	rate := s.BadRate()
-	return math.Sqrt(rate * (1 - rate) / float64(s.All))
+	return s.BadLong.StandardError()
 }
 
 // Cost returns COST of the docs, what an attempt costs on average, which is what a group
@@ -472,7 +411,7 @@ func (s Stats) BadStandardError() float64 {
 // It is for a base that is a time the node costs. A score that is a share of the node's own
 // floor cannot be mixed this way: it is dimensionless, so a failure worth a timeout and a
 // value close to zero are not on its scale at all. The idle objective counts a failure as a
-// bad check instead. See Stats.Floor and Stats.Bad.
+// bad check instead. See Stats.Floor and Stats.BadLong.
 func (s Stats) Cost(base RTT, spread RTT) RTT {
 	if s.All == 0 {
 		return Failed

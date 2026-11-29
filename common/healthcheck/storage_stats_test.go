@@ -21,8 +21,8 @@ func TestStorageStats(t *testing.T) {
 	// MeanDeviation: every distance is 40, so their mean is 40 as well.
 	// Spread: the sample standard deviation of {60, 60, 140, 140} is 46, and the distances
 	// are all 40, so their own spread is 0.
-	// Floor: the fastest check the node has been, 60ms. Bad: the checks above twice that,
-	// 120ms, which is the two of 140ms among the window of {60, 60, 140, 140}.
+	// Floor: the fastest check the node has been, 60ms. The window's bad checks are not a
+	// statistic of their own any more: BAD is the long-run share, see bad_test.go.
 	want := healthcheck.Stats{
 		All:             4,
 		Fail:            0,
@@ -32,11 +32,7 @@ func TestStorageStats(t *testing.T) {
 		DeviationSpread: 0,
 		Floor:           60,
 		FloorBefore:     true,
-		Bad:             2,
-		Average:         100,
 		Median:          100,
-		Max:             140,
-		Min:             60,
 		Latest:          140,
 	}
 	assertStats(t, "Stats() - All Success", want, s.Stats())
@@ -44,8 +40,7 @@ func TestStorageStats(t *testing.T) {
 	// The delay statistics describe the checks that succeeded: a failure says nothing
 	// about the delay the node has when it works, it is reported by Fail and Latest.
 	// The window keeps the last four checks, {Failed, Failed, 140, 60}, so the floor is
-	// still 60ms and of the two delays that succeeded only the 140ms is above twice it: a
-	// failure is not a delay, so it does not count as a bad one.
+	// still 60ms and of the two delays that succeeded only the 140ms is above twice it.
 	s.Put(healthcheck.Failed)
 	s.Put(healthcheck.Failed)
 	want = healthcheck.Stats{
@@ -57,11 +52,7 @@ func TestStorageStats(t *testing.T) {
 		DeviationSpread: 0,
 		Floor:           60,
 		FloorBefore:     true,
-		Bad:             1,
-		Average:         100,
 		Median:          100,
-		Max:             140,
-		Min:             60,
 		Latest:          healthcheck.Failed,
 	}
 	assertStats(t, "Stats() - Half Fail", want, s.Stats())
@@ -159,10 +150,7 @@ func TestStorageStatsMostlyFail(t *testing.T) {
 		Jitter:      0,
 		Floor:       100,
 		FloorBefore: true,
-		Average:     100,
 		Median:      100,
-		Max:         100,
-		Min:         100,
 		Latest:      100,
 	}
 	assertStats(t, "Stats() - Mostly Fail", want, s.Stats())
@@ -191,11 +179,7 @@ func TestStorageStatsIgnoreOutdated(t *testing.T) {
 		DeviationSpread: 0,
 		Floor:           60,
 		FloorBefore:     true,
-		Bad:             1,
-		Average:         100,
 		Median:          100,
-		Max:             140,
-		Min:             60,
 		Latest:          140,
 	}
 
@@ -221,10 +205,7 @@ func TestStorageStatsIgnoreOutdated(t *testing.T) {
 		MeanDeviation: 30,
 		Floor:         60,
 		FloorBefore:   true,
-		Average:       60,
 		Median:        60,
-		Max:           60,
-		Min:           60,
 		Latest:        60,
 	}
 	assertStats(t, "Stats() - Put After Outdated", want, s.Stats())
@@ -430,11 +411,10 @@ func TestStatsOfMatchesStorage(t *testing.T) {
 		t.Fatalf("want the baseline passed in, %v, got %v", floor, got.Floor)
 	}
 
-	// Without a baseline the frequency term has nothing to measure against, so it stays
-	// zero rather than counting every check as bad.
+	// Without a baseline there is no floor to read a depth against.
 	got = healthcheck.StatsOf(checks, 0, false, stats.Expires, healthcheck.ReplayFailureRateLong(checks), healthcheck.ShareEstimate{})
-	if got.Bad != 0 || got.Floor != 0 {
-		t.Fatalf("want no baseline and no bad checks, got floor %v and %d bad", got.Floor, got.Bad)
+	if got.Floor != 0 {
+		t.Fatalf("want no baseline, got floor %v", got.Floor)
 	}
 
 	// An empty window has nothing to say, not a zero measurement.

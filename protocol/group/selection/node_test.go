@@ -17,40 +17,40 @@ func TestNodeStatus(t *testing.T) {
 	}{
 		{
 			"nil RTTStorage", StatusUnknown, healthcheck.Stats{
-				All: 0, Fail: 0, Latest: 0, Average: 0, Median: 0,
+				All: 0, Fail: 0, Latest: 0, Median: 0,
 			},
 		},
 		{
 			"untested", StatusUnknown, healthcheck.Stats{
-				All: 0, Fail: 0, Latest: 0, Average: 0, Median: 0,
+				All: 0, Fail: 0, Latest: 0, Median: 0,
 			},
 		},
 		{
 			"clean", StatusQualified, healthcheck.Stats{
-				All: 10, Fail: 0, FailureNear: 0, Latest: healthcheck.Second, Average: healthcheck.Second, Median: healthcheck.Second,
+				All: 10, Fail: 0, FailureNear: 0, Latest: healthcheck.Second, Median: healthcheck.Second,
 			},
 		},
 		{
 			"below one failure", StatusQualified, healthcheck.Stats{
-				All: 10, Fail: 1, FailureNear: 0.99, Latest: healthcheck.Second, Average: healthcheck.Second, Median: healthcheck.Second,
+				All: 10, Fail: 1, FailureNear: 0.99, Latest: healthcheck.Second, Median: healthcheck.Second,
 			},
 		},
 		{
 			// a fresh failure weighs one, and the gate is below one
 			"one failure", StatusAlive, healthcheck.Stats{
-				All: 10, Fail: 1, FailureNear: 1, Latest: healthcheck.Second, Average: healthcheck.Second, Median: healthcheck.Second,
+				All: 10, Fail: 1, FailureNear: 1, Latest: healthcheck.Second, Median: healthcheck.Second,
 			},
 		},
 		{
 			// a failure on the latest check is a failure like any other: the delay
 			// describes the checks that worked, it does not excuse the one that did not
 			"latest_fail", StatusAlive, healthcheck.Stats{
-				All: 10, Fail: 1, FailureNear: 1, Latest: healthcheck.Failed, Average: healthcheck.Second, Median: healthcheck.Second,
+				All: 10, Fail: 1, FailureNear: 1, Latest: healthcheck.Failed, Median: healthcheck.Second,
 			},
 		},
 		{
 			"a burst", StatusAlive, healthcheck.Stats{
-				All: 10, Fail: 2, FailureNear: 2, Latest: healthcheck.Second, Average: healthcheck.Second, Median: healthcheck.Second,
+				All: 10, Fail: 2, FailureNear: 2, Latest: healthcheck.Second, Median: healthcheck.Second,
 			},
 		},
 		{
@@ -61,7 +61,7 @@ func TestNodeStatus(t *testing.T) {
 		},
 		{
 			"over max_rtt", StatusAlive, healthcheck.Stats{
-				All: 10, Fail: 0, FailureNear: 0, Latest: healthcheck.Second, Average: 2 * healthcheck.Second, Median: 2 * healthcheck.Second,
+				All: 10, Fail: 0, FailureNear: 0, Latest: healthcheck.Second, Median: 2 * healthcheck.Second,
 			},
 		},
 	}
@@ -111,12 +111,6 @@ func TestNodeString(t *testing.T) {
 			name:  "clear",
 			stats: healthcheck.Stats{All: 10, Jitter: 57, MeanDeviation: 39, Median: 164, Latest: 155},
 			want:  "#0 x [nil] LAST=155ms MED=164ms",
-		},
-		// the average is not printed, it mixes the delays and the timeouts
-		{
-			name:  "no average",
-			stats: healthcheck.Stats{All: 10, Fail: 1, Jitter: 4330, MeanDeviation: 1830, Median: 526, Average: 2050, Latest: 402},
-			want:  "#0 x [nil] LAST=402ms MED=526ms",
 		},
 		// a node that was never checked has nothing to show
 		{

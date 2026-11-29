@@ -91,16 +91,14 @@ type HealthNode struct {
 	Selected bool    `json:"selected"`
 	Score    *uint16 `json:"score,omitempty"`
 
-	// All is every check in the window, Fail how many of them failed. The statistics
-	// below describe the checks that succeeded.
+	// All is every check in the window, Fail how many of them failed. The delay statistics
+	// below describe the checks that succeeded; the failure and BAD fields describe the
+	// attempts.
 	All  int `json:"all"`
 	Fail int `json:"fail"`
 
 	Latest        *uint16 `json:"latest,omitempty"`
 	Median        *uint16 `json:"median,omitempty"`
-	Average       *uint16 `json:"average,omitempty"`
-	Min           *uint16 `json:"min,omitempty"`
-	Max           *uint16 `json:"max,omitempty"`
 	Jitter        *uint16 `json:"jitter,omitempty"`
 	MeanDeviation *uint16 `json:"mean_deviation,omitempty"`
 	// Floor is the fastest the node has been, the reference the idle objective measures
@@ -110,14 +108,9 @@ type HealthNode struct {
 	// serving the report, the first one at its local midnight. A zero means the slot has no
 	// measurement; absent when no baseline is available.
 	Floors []uint16 `json:"floors,omitempty"`
-	// Bad is how many of the checks in the window came out slower than twice the floor.
-	// BadShare is BAD over τ_B, the frequency the idle objective actually counts next to
-	// the depth; it includes the failures and outlives the window, so it is not Bad over
-	// All.
-	Bad *int `json:"bad,omitempty"`
 	// Pressure is how much longer the node waits than at its floor, as a share of it, and
-	// BadShare the share of the checks that were bad: the two terms of the idle score,
-	// reported so that a score can be read back into what it was made of.
+	// BadShare is BAD over τ_B: the two terms of the idle score, reported so that a score
+	// can be read back into what it was made of.
 	Pressure *float32 `json:"pressure,omitempty"`
 	BadShare *float32 `json:"bad_share,omitempty"`
 	// FailureRateLong is FAILR_LONG of the docs: how often the node has failed over the last

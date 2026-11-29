@@ -20,6 +20,11 @@ const badTimeConstant = 90 * time.Minute
 // history is long enough it makes no difference at all.
 const badPrior = 10
 
+// badCheckMultiple is 2 of the docs in BAD, how much slower than the floor a check has to
+// be to count as bad: at twice the fastest the node has been, the wait has not grown by a
+// jitter, it has been doubled.
+const badCheckMultiple = 2
+
 // badStateTimeout is how long a stored BAD estimate is worth restoring. An estimate is read
 // as it stands, without being brought forward, so one that has been decaying unwatched for
 // longer than this no longer describes the node: the window is the better evidence by then.

@@ -391,8 +391,8 @@ func jaccardOf(a, b map[int]struct{}) float64 {
 // reactionOf returns how many checks a node that starts slowing down stays in the pool,
 // averaged over the reactions the history holds.
 //
-// A check is bad when it is slower than twice the node's floor, the rule the statistics
-// count as Bad. A failure is not a reaction: the pool requires the recent failure weight
+// A check is bad when it is slower than twice the node's floor, the slow-check rule BAD
+// uses. A failure is not a reaction: the pool requires the recent failure weight
 // to be below one full failure, so a node is dropped on the check that fails, whatever the
 // window holds. What a longer window can do is keep serving a node that merely got slower,
 // and that is what this measures.
@@ -534,8 +534,8 @@ func (p *pools) at(offset int) map[int]struct{} {
 }
 
 // badCheck reports whether the check at index is slower than twice the node's floor, the
-// rule the statistics count as Bad. A node without a floor has no bad checks: nothing says
-// what slow means for it yet.
+// slow-check rule BAD uses. A node without a floor has no bad checks: nothing says what
+// slow means for it yet.
 func (o *ScoreObjective) badCheck(series *WindowSeries, index int) bool {
 	floor := series.Node.Stats.Floor
 	if floor <= 0 {
