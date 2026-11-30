@@ -25,7 +25,7 @@ Q(τ)        = Σ wᵢ(τ)²                       # sum of squared weights, wha
 F(τ)        = S(τ) / W(τ)                    # weighted failure rate, 0…1
 FAIL_NEAR   = S(τ_N)                         # near-term failure weight (absolute), what the gate compares
 FAILR_NEAR  = F(τ_N)                         # recent failure rate, in the window, τ_N = 5 minutes
-FAILR_LONG  = F(τ_L)                         # long-run failure rate, across windows, τ_L = 45 minutes
+FAILR_LONG  = F(τ_L)                         # long-run failure rate, across windows, τ_L = 25 minutes
 FAILR       = max(FAILR_NEAR, FAILR_LONG)    # failure rate, the larger of the two horizons
 PRES        = max(0, MED − FLOOR) / FLOOR
 BAD         = B(τ_B) / W(τ_B)                # steady estimate, τ_B = 90 minutes
@@ -107,11 +107,22 @@ A fresh failure weighs 1, so the node is immediately disqualified; on the next s
 ---
 
 It is not simply "the last check": only a single failure comes back on the next round, while consecutive failures add up. At a 2 minute interval, two failures in a row still weigh `0.670 + 0.449 = 1.119` on the next success and need one more round; three in a row take about 4 minutes after the last failure, and nine take about 6 minutes, to fall back below the gate.
-It answers "is it still failing now", an order of magnitude shorter than `FAILR_LONG`. The first failure still demotes the node immediately, so the peak-time reaction is unchanged; a sporadic failure in a quiet period decays on its own if it does not recur. There is no need to recognise peak hours: whether the failure continues is the best signal.
+It answers "is it still failing now", five times shorter than `FAILR_LONG`. The first failure still demotes the node immediately, so the peak-time reaction is unchanged; a sporadic failure in a quiet period decays on its own if it does not recur. There is no need to recognise peak hours: whether the failure continues is the best signal.
 
 The long-run failure rate `FAILR_LONG` answers a different question: among the qualified candidates, which one is more likely to fail.
 These candidates have had no full failure in the last few minutes, but `FAILR_NEAR` in the score can still be non-zero: a node that has just recovered still carries the remaining weight, and the score keeps pricing it down.
-The `τ` of `FAILR_LONG` can only balance two ends — fading an outage that has ended reasonably fast, without being thrown by a single sporadic failure. 45 minutes is the choice: a node that failed for 54 minutes and then recovered should not still be paying for it an hour later.
+`τ_L` sets how short an outage has to be to read as partial, and how long a recovery waits to be forgiven. An outage longer than about `2.3τ_L` already reads 1, so a longer one asks for no longer a constant:
+
+```sh
+an outage of T minutes     F ≈ 1 − e^{−T/τ_L}
+t minutes after it ends    F ≈ e^{−t/τ_L}
+
+20 minutes of failure reads at least 0.5   →  τ_L ≤ 29
+60 minutes reads at least 0.9              →  τ_L ≤ 26
+clean again within an hour                 →  τ_L ≤ 26
+```
+
+It also has to stay well above `τ_N = 5 minutes`, and hold a dozen checks. Twenty-five minutes.
 `W` does not start at zero. It starts at `T_PRIOR / Δ`, the weight of the clean checks over that span, so a cold start reads as "never seen failing" rather than "seen failing". Starting from zero, one failure would put `F(τ_L)` at `1.0` — right after startup, before the network is ready, every node's first check fails, and every node would carry a near-perfect estimate for an hour. The prior is a lump of weight that decays with everything else, so what it sets is the warm-up: how long an estimate stays pulled towards clean before the observed checks outweigh it. Counting it in checks makes that warm-up a function of the interval — the horizon holds about `τ/Δ` checks, so ten of them hold an estimate down for `τ·ln(1 + 10Δ/τ)`, about 18 minutes at a two-minute interval and two hours at thirty. As a span, `prior = T_PRIOR/Δ`, the warm-up is `τ·ln(1 + T_PRIOR/τ)`, the same at every spacing. It decays with the checks it stands for, so with enough history it can be ignored. With the cache file on, the restored history takes its place.
 It discriminates far less than delay does, and mostly breaks ties when delays are close, separating "fast but drops" from "slightly slower but steady"; it does not overturn "the fast one is still fastest".
 
@@ -419,7 +430,7 @@ The number of slots sets the time resolution, and how many probes each slot hold
 
 ### Why the Floor, the Failure Rate and the Weights of BAD Are Cached
 
-Three pieces of state live outside the window: the baseline, the long-run failure rate and the long-run BAD. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` and `BAD` are restored from the cache, so the score still holds down a node that just failed or fell short. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only `sampling` checks (`sampling × interval`), while the other pieces look back 24 hours, `τ = 45` minutes and `τ_B = 90` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` and `BAD` have no evidence until the node **fails or falls short again**.
+Three pieces of state live outside the window: the baseline, the long-run failure rate and the long-run BAD. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` and `BAD` are restored from the cache, so the score still holds down a node that just failed or fell short. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only `sampling` checks (`sampling × interval`), while the other pieces look back 24 hours, `τ_L = 25` minutes and `τ_B = 90` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` and `BAD` have no evidence until the node **fails or falls short again**.
 
 The samples of the window are not kept — twenty minutes rebuilds them, while holding on to those hundreds of checks would take two orders of magnitude more space.
 

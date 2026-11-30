@@ -71,9 +71,9 @@ func TestReplayFailureRateStartsFromAPrior(t *testing.T) {
 func TestReplayFailureRateLooksBackInTime(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-	// A node that has been failing for ten minutes has been failing for a fifth of the
+	// A node that has been failing for ten minutes has been failing for two fifths of the
 	// memory, however many checks that minute held: the estimate is the stretch of time.
-	want := 1 - math.Exp(-10.0/45.0)
+	want := 1 - math.Exp(-10.0/25.0)
 	rates := make([]float64, 0, 3)
 	for _, each := range []struct {
 		gap   time.Duration
@@ -98,7 +98,7 @@ func TestReplayFailureRateLooksBackInTime(t *testing.T) {
 	}
 	// Failing for one time constant out of a settled history is sixty-three percent of it,
 	// which is the whole point of an exponential memory: there is no fixed window to fill.
-	if rate := healthcheck.ReplayFailureRateLong(settledOf(now, time.Minute, outcomesOf(45, 45)...), time.Minute); math.Abs(rate-(1-math.Exp(-1))) > 1e-2 {
+	if rate := healthcheck.ReplayFailureRateLong(settledOf(now, time.Minute, outcomesOf(25, 25)...), time.Minute); math.Abs(rate-(1-math.Exp(-1))) > 1e-2 {
 		t.Fatalf("want %v for one time constant of failures, got %v", 1-math.Exp(-1), rate)
 	}
 }
@@ -106,12 +106,12 @@ func TestReplayFailureRateLooksBackInTime(t *testing.T) {
 func TestReplayFailureRateForgetsAnOutage(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-	// Ten minutes of failures, then forty-five silent minutes: the outage is half gone,
-	// and it keeps going down without anything having to be timed or swept.
+	// Ten minutes of failures, then forty-five silent minutes: most of the outage is gone
+	// without anything having to be timed or swept.
 	outage := append(outcomesOf(200, 0), outcomesOf(10, 10)...)
 	outage = append(outage, outcomesOf(45, 0)...)
 	rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, outage...), time.Minute)
-	if want := (1 - math.Exp(-10.0/45.0)) * math.Exp(-45.0/45.0); math.Abs(rate-want) > 1e-2 {
+	if want := (1 - math.Exp(-10.0/25.0)) * math.Exp(-45.0/25.0); math.Abs(rate-want) > 1e-2 {
 		t.Fatalf("want about %v after the outage, got %v", want, rate)
 	}
 	// And it is the passing checks that carry it down, so the same outage a day earlier is

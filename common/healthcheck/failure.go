@@ -10,10 +10,13 @@ import (
 // covers a different stretch of time at 1m and at 5m, and this estimate is meant to describe
 // the node over time rather than over a count.
 //
-// It is long enough to remember a node that fails in bursts — the failure a ten-check
-// window has already forgotten — and short enough to forget an outage that ended: a node
-// that failed for the better part of an hour is clean again about that much later.
-const longFailureTimeConstant = 45 * time.Minute
+// It sets the stretch in which an outage reads partly: exp(-T/τ) below about 2.3τ and one
+// above it, so a four-hour outage reads the same as a half-day one and neither asks for a
+// longer constant. Twenty-five minutes is the largest value that still meets what the
+// estimate is for: twenty minutes of failure read at least half, an hour reads at least 0.9,
+// and a node that recovered reads clean again within the hour. It stays well above τ_N, or
+// the two horizons would collapse into one.
+const longFailureTimeConstant = 25 * time.Minute
 
 // nearFailureTimeConstant is τ_N of the docs: how far back the near failure weight looks. It
 // is the short half of the failure memory: a failure stops counting as a whole one after
