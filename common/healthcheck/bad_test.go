@@ -108,7 +108,7 @@ func TestStateCarriesBad(t *testing.T) {
 	t.Parallel()
 	// The floor is 100 and the second check is 300, so it is bad: over twice the floor the
 	// node had when it arrived. The state has to carry B, W and Q, not only their ratio.
-	s := NewStorage(StorageOptions{Sampling: 10, Validity: time.Hour})
+	s := NewStorage(StorageOptions{Window: 10, Validity: time.Hour})
 	s.Put(100)
 	s.Put(300)
 	state, loaded := s.State(time.Now())
@@ -119,7 +119,7 @@ func TestStateCarriesBad(t *testing.T) {
 		t.Fatalf("want B, W and Q kept, got %+v", state)
 	}
 
-	restarted := NewStorage(StorageOptions{Sampling: 10, Validity: time.Hour})
+	restarted := NewStorage(StorageOptions{Window: 10, Validity: time.Hour})
 	if !restarted.restoreState(state, time.Now()) {
 		t.Fatal("want the state restored")
 	}

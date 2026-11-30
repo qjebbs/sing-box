@@ -54,7 +54,7 @@ func TestBaselineLeavesOutTheSlotsOfThePreviousDay(t *testing.T) {
 
 func TestStoragesFloorsReturnsCurrentSlots(t *testing.T) {
 	now := time.Now()
-	storages := NewStorages(StorageOptions{Sampling: 2, Validity: time.Hour})
+	storages := NewStorages(StorageOptions{Window: 2, Validity: time.Hour})
 	storage := storages.storageOf("node")
 	storage.baseline.Put(now.Add(-25*time.Hour), 80)
 	storage.baseline.Put(now, 90)
@@ -90,7 +90,7 @@ func TestFloorsStartAtTheLocalMidnight(t *testing.T) {
 	defer func() { time.Local = restore }()
 
 	now := time.Now().In(local)
-	storages := NewStorages(StorageOptions{Sampling: 2, Validity: time.Hour})
+	storages := NewStorages(StorageOptions{Window: 2, Validity: time.Hour})
 	storages.storageOf("node").baseline.Put(dayStartOf(now), 70)
 
 	floors := storages.Floors("node")

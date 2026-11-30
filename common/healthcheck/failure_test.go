@@ -155,7 +155,7 @@ func TestStorageCountsTheChecksTheConnectionsAsked(t *testing.T) {
 	// A check the connections asked for is the second half of what a failed connection
 	// said, so it is evidence about the node like a scheduled one, and the estimate has to
 	// hear about it: Update is the only path an out of band result takes.
-	storage := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 10, Validity: time.Hour})
+	storage := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 10, Validity: time.Hour})
 	for i := 0; i < 10; i++ {
 		storage.Put(100)
 	}

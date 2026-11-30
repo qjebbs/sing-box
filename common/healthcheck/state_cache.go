@@ -33,11 +33,11 @@ const healthStateTimeout = baselineSlot * baselineSlots
 // reaches it. That is what keeps the record from being thrown away when only the window or the
 // interval is tuned.
 //
-// The sampling window and the interval are not part of it. A floor is the smallest check of a
-// day, and how many checks a round holds barely moves it: on a day of real history, sampling
-// anywhere from two to a hundred gave every node the same floor, and stretching the interval
-// from two minutes to ten moved it by a few milliseconds. Tying the record to either would
-// throw away a day of evidence for a setting that does not change what is measured.
+// The window and the interval are not part of it. A floor is the smallest check of a day, and
+// how many checks a round holds barely moves it: on a day of real history, a window of anywhere
+// from two to a hundred checks gave every node the same floor, and stretching the interval from
+// two minutes to ten moved it by a few milliseconds. Tying the record to either would throw away
+// a day of evidence for a setting that does not change what is measured.
 //
 // It is computed after the defaults are filled in, so leaving the URL out and naming the
 // default one produce the same fingerprint.

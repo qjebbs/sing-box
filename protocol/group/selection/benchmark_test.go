@@ -116,7 +116,7 @@ func allNodes(outbounds []adapter.Outbound, s *healthcheck.Storages) []*selectio
 }
 
 func genStorage(count int) ([]adapter.Outbound, *healthcheck.Storages) {
-	store := healthcheck.NewStorages(healthcheck.StorageOptions{Sampling: uint(count), Validity: time.Hour})
+	store := healthcheck.NewStorages(healthcheck.StorageOptions{Window: uint(count), Validity: time.Hour})
 	outbounds := make([]adapter.Outbound, 0, count)
 	for i := 0; i < count; i++ {
 		outbounds = append(outbounds, genNode(store, i))
@@ -125,9 +125,9 @@ func genStorage(count int) ([]adapter.Outbound, *healthcheck.Storages) {
 }
 
 func genNode(store *healthcheck.Storages, index int) adapter.Outbound {
-	const sampling = 10
+	const window = 10
 	tag := strconv.Itoa(index)
-	for i := 0; i < sampling; i++ {
+	for i := 0; i < window; i++ {
 		sample := healthcheck.RTT(rand.NormFloat64()*100) + 200
 		store.Put(tag, sample)
 	}

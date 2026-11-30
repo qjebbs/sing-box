@@ -5,7 +5,9 @@
 Scoring:
 
 ```sh
-ALL         = the number of checks in the window
+MIN_WINDOW  = 20 minutes                     # the shortest span read, only ever widened
+Δ           = the interval                   # between two checks, 5 minutes by default
+ALL         = max(8, ceil(MIN_WINDOW / Δ))   # the number of checks in the window
 MED         = median(x₁ … xₙ)
 dᵢ          = |xᵢ − MED|                     # deviation of check i from the median
 JIT         = 1.4826 × median(dᵢ)
@@ -15,7 +17,6 @@ SLOT[k]     = the fastest check seen in slot k
 FLOOR       = min(the slots of the last 24 hours)  # how fast it can be at its best
 fᵢ          = 1 failed / 0 succeeded         # failure indicator of check i
 bᵢ          = 1 bad or failed / 0 otherwise  # bad: xᵢ > 2 × the FLOOR it arrived with
-Δ           = the interval between two checks
 T_PRIOR     = 20 minutes                     # the clean span the prior stands for, weighed as T_PRIOR / Δ
 wᵢ(τ)       = exp(−(t − tᵢ) / τ)             # weight by age
 S(τ)        = Σ wᵢ(τ)·fᵢ                     # weighted failures
@@ -64,6 +65,19 @@ There are two objectives a group can score a node by:
 
 - `quick` compares actual delay: a 570ms node is simply slower than a 400ms node.
 - `idle` compares degradation: a node that is usually 200ms and 400ms at the evening peak — 400ms may still be lower than a distant node — is already running at twice its own time. So an `idle` score is a ratio in essence, with nothing to do with distance.
+
+**The window** is the checks `quick` reads, and it follows from the `interval` rather than being
+configured:
+
+```sh
+MIN_WINDOW = 20 minutes
+ALL        = max(8, ceil(MIN_WINDOW / Δ))
+```
+
+At two minutes and shorter the window is exactly twenty minutes; at a longer interval the floor of
+eight checks takes over and the window widens with it (eight checks over eighty minutes at a
+ten-minute interval). A median and a jitter need enough samples, so the window is still a count —
+the user is just no longer asked to guess it.
 
 `SLOT` follows the wall clock: `k` is which 30 minutes of the day it is. A check fills the slot it was measured in, and only the smallest one in the slot is kept. After 24 hours the same slot is overwritten by the next record, and the old value is gone on its own.
 
@@ -399,7 +413,7 @@ The samples in a window have an order, yet none of `MED`, `PRES`, `JIT` or `DEV`
 
 Comparing the two halves of a window (`median(second half) − median(first half)`) does add information and is cheap to compute, and it can tell "just started getting worse" from "has been worse for a while". It is not in the score because the moment it is, changing `interval` changes the ranking. A ranking should describe the node, not how often it happens to be checked. A trend is a decision, like tolerance, not a measurement.
 
-It also has to be used with care: at `sampling` 10, two bad samples in a row cannot move the median of the five in the second half — the third is the first that shows. That makes it slower than "the latest check", which is already in the statistics.
+It also has to be used with care: with a window of ten, two bad samples in a row cannot move the median of the five in the second half — the third is the first that shows. That makes it slower than "the latest check", which is already in the statistics.
 
 Window length is the same trade: while the delay distribution holds roughly steady, a longer window is smoother and less noisy; but old samples weigh more, and the score follows a node that changes more slowly. A shorter window follows faster and is more easily pushed around by chance. Less noise and keeping up with change are the two ends of one choice of window.
 
@@ -419,7 +433,7 @@ every 30 minutes exactly one slot is reset, the other 47 stay
 
 The slots follow the wall clock rather than uptime, so slot 40 is always 20:00 to 20:30. Each slot then records **how fast this node can be at this time of day**, not the lowest value of any 24 hours.
 
-The number of slots sets the time resolution, and how many probes each slot holds: fewer slots mean longer stretches whose every fluctuation collapses into one minimum; more slots mean fewer probes each, and a record that may be decided by one or two. 48 divides the day evenly and leaves room for several rounds of checks per slot, which is why it was chosen. It belongs with `sampling` and `interval`: changing it means reconsidering the probe rate, so it is not something to hand to a user on its own.
+The number of slots sets the time resolution, and how many probes each slot holds: fewer slots mean longer stretches whose every fluctuation collapses into one minimum; more slots mean fewer probes each, and a record that may be decided by one or two. 48 divides the day evenly and leaves room for several rounds of checks per slot, which is why it was chosen. It belongs with the window width and `interval`: changing it means reconsidering the probe rate, so it is not something to hand to a user on its own.
 
 **The cost.** The floor is a minimum of per-slot minima — still a minimum, so it leans towards the most optimistic reading. That matches its purpose (an idle level is exactly what is wanted), but it means that once in a while a lucky probe lowers the floor slightly and every node's `PRES` reads a little higher. The bias is **the same for everyone** and does not change the ranking; it only moves how strict `tolerance` is.
 
@@ -433,7 +447,7 @@ The number of slots sets the time resolution, and how many probes each slot hold
 
 ### Why the Floor, the Failure Rate and the Weights of BAD Are Cached
 
-Three pieces of state live outside the window: the baseline, the long-run failure rate and the long-run BAD. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` and `BAD` are restored from the cache, so the score still holds down a node that just failed or fell short. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only `sampling` checks (`sampling × interval`), while the other pieces look back 24 hours, `τ_L = 25` minutes and `τ_B = 60` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` and `BAD` have no evidence until the node **fails or falls short again**.
+Three pieces of state live outside the window: the baseline, the long-run failure rate and the long-run BAD. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` and `BAD` are restored from the cache, so the score still holds down a node that just failed or fell short. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only the twenty minutes or so of checks the interval gives it, while the other pieces look back 24 hours, `τ_L = 25` minutes and `τ_B = 60` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` and `BAD` have no evidence until the node **fails or falls short again**.
 
 The samples of the window are not kept — twenty minutes rebuilds them, while holding on to those hundreds of checks would take two orders of magnitude more space.
 
@@ -473,7 +487,7 @@ At `BAD ≈ 0.2` and `n = 10` it is about 0.13, which times `0.5 × 1000` is 65 
 
 In two hours of live data over 35 nodes, across the 16 nodes with `BAD > 0`, the share of the current 10-check window against the share over a 65-check horizon differed by a median of 0.128 (64 points), a 90th percentile of 0.377 (189 points) and a maximum of 0.507 (254 points). The 19 nodes with `BAD = 0` do not have this problem — the standard error of a share of zero is zero too.
 
-So the `BAD` in the score cannot count only the current `sampling` checks; it is estimated over a long horizon:
+So the `BAD` in the score cannot count only the checks of the window; it is estimated over a long horizon:
 
 ```sh
 BAD     = B(τ_B) / W(τ_B)
@@ -502,13 +516,13 @@ To check these estimates against your own lines and load, ask the API directly (
 curl -s 'http://127.0.0.1:9090/private/health/Name/windows?ahead=2&configs=1:5,1:10,2:5'
 ```
 
-`rho` compares the ranking of all nodes; `agreement` compares membership of the pool — load balancing takes connections from the whole pool, so the same pool is the same pool, and who ranks first inside it does not matter. A longer window does not necessarily give a higher `rho`: it mixes the node's earlier state into the prediction of the next few checks. `agreement` rewards stability, and `reaction` and `recovery` report the price of that stability. A window needs `samples × stride + ahead` checks to be measured, while a group keeps only `sampling` by default. To change the sample count and retention in place, without a restart and without losing collected checks:
+`rho` compares the ranking of all nodes; `agreement` compares membership of the pool — load balancing takes connections from the whole pool, so the same pool is the same pool, and who ranks first inside it does not matter. A longer window does not necessarily give a higher `rho`: it mixes the node's earlier state into the prediction of the next few checks. `agreement` rewards stability, and `reaction` and `recovery` report the price of that stability. A window needs `samples × stride + ahead` checks to be measured, while a group keeps only the window by default. To keep more checks in place, without a restart and without losing collected ones:
 
 ```bash
-curl -X PUT 'http://127.0.0.1:9090/private/health/Name/history?sampling=15&extra=60'
+curl -X PUT 'http://127.0.0.1:9090/private/health/Name/history?extra=60'
 ```
 
-`sampling` is the number the algorithm uses; omit it to keep the current value. `extra` is the number kept beyond the sample count, for diagnostics only; omit it or set it to `0` to keep only the sample count.
+`extra` is the number of checks kept beyond the window, for diagnostics only; omit it or set it to `0` to keep only the window. It does not affect the ranking.
 
 Parameters
 
@@ -516,6 +530,11 @@ Parameters
 | --- | --- | --- |
 | `ahead` | `8` | how many checks after the window it must predict |
 | `configs` | the default grid | a list of `stride:samples`, e.g. `1:15,2:10`. `stride` is how many checks to skip between samples; `samples` is the number of samples in the window |
+
+`configs` is the grid the report measures, not the window the live ranking reads: that one follows
+from `interval` (see "The window") and is not set here. What the grid answers is whether the twenty
+minutes are the right floor — each `samples × stride` placed along the history, and which of them
+predicts the checks that follow it best.
 
 Fields
 
@@ -536,6 +555,6 @@ Fields
 | `exact` | the share of positions where the two pools are identical; `agreement` counts partial overlap as similar, `exact` only accepts an exact match |
 | `reaction` | after a node gets slower, how many checks the window takes to remove it from the pool; `ahead + 1` means it is still in the pool at the end of the horizon, and the field is absent when there are no `reactions` |
 | `reactions` | how many times in the history a node "was in use and then got slower"; failures do not count, because a failure is removed at that check |
-| `recovery` | the same in the other direction: after a node recovers, how many checks it takes to re-enter the pool. The horizon is the window width (`samples × stride`), leaving enough room for the near-term weight to decay; it is usually faster than the old window because it does not wait for `sampling` failures to leave. Not back within the horizon is recorded as "horizon + 1"; the field is absent when there are no `recoveries` |
+| `recovery` | the same in the other direction: after a node recovers, how many checks it takes to re-enter the pool. The horizon is the window width (`samples × stride`), leaving enough room for the near-term weight to decay; it is usually faster than the old window because it does not wait for a whole window of failures to leave. Not back within the horizon is recorded as "horizon + 1"; the field is absent when there are no `recoveries` |
 | `recoveries` | how many times in the history a node "was in use, was removed, and then recovered" |
 | `note` | when no window can be measured, how much is still missing |

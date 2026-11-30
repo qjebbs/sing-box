@@ -116,7 +116,7 @@ const (
 // The globalHistory is optional and is only used to sync latency history
 // between different health checkers. Each HealthCheck will maintain its own
 // history storage since different ones can have different check destinations,
-// sampling numbers, etc.
+// intervals, etc.
 func NewHealthCheck(
 	ctx context.Context,
 	router adapter.Router,
@@ -135,9 +135,6 @@ func NewHealthCheck(
 	if options.Interval < badoption.Duration(10*time.Second) {
 		options.Interval = badoption.Duration(10 * time.Second)
 	}
-	if options.Sampling <= 0 {
-		options.Sampling = 10
-	}
 	if options.IdleTimeout > 0 && options.IdleTimeout < options.Interval {
 		options.IdleTimeout = options.Interval
 	}
@@ -154,28 +151,23 @@ func NewHealthCheck(
 		mergedProviders:     newMergedProvider(),
 		options:             options,
 		globalHistory:       service.PtrFromContext[urltest.HistoryStorage](ctx),
-		Storage: NewStorages(StorageOptions{
-			Sampling: options.Sampling,
-			Validity: time.Duration(options.Sampling+1) * time.Duration(options.Interval),
-			Interval: time.Duration(options.Interval),
-		}),
-		pauseManager: service.FromContext[pause.Manager](ctx),
+		Storage:             NewStorages(windowStorageOptions(time.Duration(options.Interval), 0)),
+		pauseManager:        service.FromContext[pause.Manager](ctx),
 	}
 	healthCheck.attachHealthState()
 	return healthCheck
 }
 
-// ConfigureHistory sets how many checks the statistics read and how many are kept behind
-// them, keeping what was already collected. It is what lets the sampling be changed, and be
-// measured against the checks that follow it, without a restart.
+// ConfigureHistory sets how many checks are kept behind the window, keeping what was
+// already collected. It is what lets the history be widened for a report without a restart.
 //
-// A sampling of zero keeps the one in use; an extra of zero keeps the sampling alone. The
-// sampling is what the ranking reads, so changing it changes the ranking of every node. The
-// extra checks are read by the health report only.
+// An extra of zero keeps the window alone. The window itself is not configured: it follows
+// from the interval, see windowChecksOf. The extra checks are read by the health report only,
+// never by the ranking.
 //
 // It returns the sizes that were applied.
-func (h *HealthCheck) ConfigureHistory(sampling uint, extra uint) StorageOptions {
-	return h.Storage.Resize(sampling, extra, time.Duration(h.options.Interval))
+func (h *HealthCheck) ConfigureHistory(extra uint) StorageOptions {
+	return h.Storage.Resize(extra, time.Duration(h.options.Interval))
 }
 
 // SetProviders replaces the full provider list for the given namespace. It is called before the
@@ -299,8 +291,8 @@ func (h *HealthCheck) InterfaceUpdated(ctx context.Context) {
 // The failed connections are counted, not measured: a single one can be the client, the
 // destination or the network, so the node is checked only after a few of them close
 // together. The check is an out of band refresh, it replaces the latest result of the node
-// rather than adding a sample, see storeResult, so the sampling of every node stays as
-// even as the interval made it.
+// rather than adding a sample, see storeResult, so the checks of every node stay as even as
+// the interval made them.
 //
 // The check is also the corroboration the connections asked for: a failure that the node's
 // own traffic has already confirmed suspends the node, while a failure of the scheduled
@@ -842,7 +834,7 @@ func (h *HealthCheck) checkOutbound(ctx context.Context, outbound adapter.Outbou
 }
 
 // storeResult commits a check result for a node: the scheduled check appends it
-// to the sampling window, the non-scheduled one updates the latest result and, when it
+// to the window, the non-scheduled one updates the latest result and, when it
 // failed, suspends the node, see Storage.Update.
 func (h *HealthCheck) storeResult(scheduled bool, tag string, delay RTT) {
 	// always update global history for display usage,

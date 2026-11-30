@@ -5944,10 +5944,6 @@
         "interval": {
           "$ref": "#/$defs/Duration"
         },
-        "sampling": {
-          "type": "integer",
-          "minimum": 0
-        },
         "url": {
           "type": "string"
         },
@@ -5980,10 +5976,6 @@
             },
             "interval": {
               "$ref": "#/$defs/Duration"
-            },
-            "sampling": {
-              "type": "integer",
-              "minimum": 0
             },
             "url": {
               "type": "string"

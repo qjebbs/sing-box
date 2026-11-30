@@ -7,17 +7,69 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 )
 
+// minWindowSpan is the shortest stretch of time the statistics read. A score that reads a
+// hundred checks at a minute apart describes the last two hours, not the node now, so the
+// window is a span rather than a count, and the interval alone decides how far back a ranking
+// looks.
+//
+// It is a floor, not the width: when the interval is too long to fit minWindowChecks into the
+// span, the count wins and the window looks back further — eight checks at five minutes are
+// forty minutes, not twenty. The span is only ever widened, never narrowed.
+const minWindowSpan = 20 * time.Minute
+
+// The window also needs enough checks to be a window: a median of two and a jitter of two
+// deviations say almost nothing, however much time they cover. Below the fewest the span gives
+// way to the count, and the ranking looks back further than minWindowSpan.
+//
+// There is no corresponding cap. The interval has a floor of its own, ten seconds, so the span
+// cannot ask for more than a hundred and twenty checks, which costs a few kilobytes per node
+// and one sort a round. A cap would only cut the window shorter than minWindowSpan at a short
+// interval, which is the opposite of what it is for.
+const minWindowChecks = 8
+
+// windowChecksOf returns how many checks the statistics read at the given interval: enough to
+// cover minWindowSpan, and never fewer than a median and a jitter can be taken from. It is not configured: both are properties of the statistics rather
+// than of the user's taste, and a value outside them does not fail, it only ranks the nodes
+// worse.
+func windowChecksOf(interval time.Duration) uint {
+	if interval <= 0 {
+		return minWindowChecks
+	}
+	// rounded up, so the window never falls short of the span it stands for
+	checks := uint((minWindowSpan + interval - 1) / interval)
+	if checks < minWindowChecks {
+		return minWindowChecks
+	}
+	return checks
+}
+
+// windowStorageOptions returns the sizes a group keeps at the given interval: the window that
+// follows from it, and no extra checks behind them.
+func windowStorageOptions(interval time.Duration, extra uint) StorageOptions {
+	window := windowChecksOf(interval)
+	retained := window + extra
+	return StorageOptions{
+		Window:    window,
+		Validity:  time.Duration(window+1) * interval,
+		Retained:  retained,
+		Retention: time.Duration(retained+1) * interval * retentionMultiple,
+		Interval:  interval,
+	}.withDefaults()
+}
+
 // StorageOptions is how much of the history one node keeps.
 //
-// The sampling and the history are two sizes, not one: the statistics read Sampling checks,
-// the history keeps Retained of them. The extra checks are never read by the ranking, only by
-// the report, which uses them to measure the ranking against the checks that follow it.
+// The window and the history are two sizes, not one: the statistics read Window checks, the
+// history keeps Retained of them. Only the second is configured: the window follows from the
+// interval, see windowChecksOf. The extra checks are never read by the ranking, only by the
+// report, which uses them to measure the ranking against the checks that follow it.
 type StorageOptions struct {
-	// Sampling is how many checks the statistics read: the sampling the node is ranked over.
-	Sampling uint
+	// Window is how many checks the statistics read, the window the node is ranked over. It
+	// is derived from Interval rather than configured, see windowChecksOf.
+	Window uint
 	// Validity is how old those checks may be.
 	Validity time.Duration
-	// Retained is how many checks the history keeps, at least Sampling.
+	// Retained is how many checks the history keeps, at least Window.
 	Retained uint
 	// Retention is how old the kept checks may be, at least Validity. It is a staleness
 	// bound, not the width of the history: the checks are the width, and this only says
@@ -29,11 +81,11 @@ type StorageOptions struct {
 }
 
 func (o StorageOptions) withDefaults() StorageOptions {
-	if o.Sampling == 0 {
-		o.Sampling = 1
+	if o.Window == 0 {
+		o.Window = 1
 	}
-	if o.Retained < o.Sampling {
-		o.Retained = o.Sampling
+	if o.Retained < o.Window {
+		o.Retained = o.Window
 	}
 	if o.Retention < o.Validity {
 		o.Retention = o.Validity
@@ -63,10 +115,10 @@ func NewStorages(options StorageOptions) *Storages {
 	}
 }
 
-// Sampling returns how many checks the statistics of each node read, the sampling the group
-// is ranked over. The history may keep more of them, see StorageOptions.
-func (s *Storages) Sampling() int {
-	return int(s.options.Sampling)
+// Window returns how many checks the statistics of each node read, the window the group is
+// ranked over. The history may keep more of them, see StorageOptions.
+func (s *Storages) Window() int {
+	return int(s.options.Window)
 }
 
 // retentionMultiple is how many times the width of the history a check may be kept. The
@@ -75,26 +127,16 @@ func (s *Storages) Sampling() int {
 // shorten the history that was asked for.
 const retentionMultiple = 2
 
-// Resize sets how many checks the statistics read and how many the history keeps behind
-// them, keeping the checks already stored, and returns what was applied.
+// Resize sets how many checks the history keeps behind the window, keeping the checks already
+// stored, and returns what was applied.
 //
-// A sampling of zero keeps the one in use, an extra of zero keeps the sampling alone. Reading
-// and applying the sizes is one step, so two resizes cannot interleave into a history
-// neither of them asked for.
-func (s *Storages) Resize(sampling uint, extra uint, interval time.Duration) StorageOptions {
+// The window is not a parameter: it follows from the interval, and an extra of zero keeps the
+// window alone. Reading and applying the sizes is one step, so two resizes cannot interleave
+// into a history neither of them asked for.
+func (s *Storages) Resize(extra uint, interval time.Duration) StorageOptions {
 	s.access.Lock()
 	defer s.access.Unlock()
-	if sampling == 0 {
-		sampling = s.options.Sampling
-	}
-	retained := sampling + extra
-	s.options = StorageOptions{
-		Sampling:  sampling,
-		Validity:  time.Duration(sampling+1) * interval,
-		Retained:  retained,
-		Retention: time.Duration(retained+1) * interval * retentionMultiple,
-		Interval:  interval,
-	}.withDefaults()
+	s.options = windowStorageOptions(interval, extra)
 	for _, store := range s.storages {
 		store.retain(s.options)
 	}

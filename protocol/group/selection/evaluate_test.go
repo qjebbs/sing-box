@@ -368,7 +368,7 @@ func TestEvaluateWindowsNeedsHistory(t *testing.T) {
 func TestNodeBuilderFollowsTheFailureGate(t *testing.T) {
 	t.Parallel()
 	// A load balance node is qualified while its recent failure weight is below one full
-	// failure: the failure is not a share of the sampling window, and a burst adds up.
+	// failure: the failure is not a share of the window, and a burst adds up.
 	builder, err := selection.NewNodeBuilder(selection.NodeOptions{})
 	if err != nil {
 		t.Fatal(err)

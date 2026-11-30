@@ -12,20 +12,21 @@ type HealthWindowsReporter interface {
 }
 
 // HealthHistoryResizer is implemented by the groups whose health history can be resized at
-// runtime, so the sampling can be changed and measured without a restart and without losing
-// what was already collected.
+// runtime, so more checks can be kept for a report without a restart and without losing what
+// was already collected.
 type HealthHistoryResizer interface {
-	// ResizeHealthHistory sets how many checks the ranking reads and how many extras are
-	// kept behind them, and reports what was applied. A sampling of zero keeps the one in
-	// use, an extra of zero keeps the sampling alone.
-	ResizeHealthHistory(sampling uint, extra uint) HealthHistory
+	// ResizeHealthHistory sets how many checks are kept behind the window the ranking reads,
+	// and reports what was applied. An extra of zero keeps the window alone. The window
+	// itself is not resizable: it follows from the interval.
+	ResizeHealthHistory(extra uint) HealthHistory
 }
 
 // HealthHistory is how many checks a group keeps.
 type HealthHistory struct {
-	// Sampling is how many checks the ranking reads, Extra how many are kept behind them,
-	// and Retained the sum. The extra checks are read by the health report only.
-	Sampling uint `json:"sampling"`
+	// Window is how many checks the ranking reads, which follows from the interval and is
+	// reported rather than set. Extra is how many are kept behind them, and Retained the sum.
+	// The extra checks are read by the health report only.
+	Window   uint `json:"window"`
 	Extra    uint `json:"extra"`
 	Retained uint `json:"retained"`
 	// Span is how far back the kept history reaches, at the interval of the checks.

@@ -13,7 +13,6 @@ import (
 type _HealthCheckOptions struct {
 	Tag         string             `json:"tag,omitempty"`
 	Interval    badoption.Duration `json:"interval"`
-	Sampling    uint               `json:"sampling"`
 	URL         string             `json:"url"`
 	IdleTimeout badoption.Duration `json:"idle_timeout,omitempty"`
 	RelayPath   []string           `json:"relay_path,omitempty"`

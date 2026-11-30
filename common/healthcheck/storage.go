@@ -115,10 +115,10 @@ func NewStorage(options StorageOptions) *Storage {
 }
 
 // retain resizes the history, keeping the most recent checks it already holds. Only the
-// kept size may change without the statistics moving: a different sampling or a different
-// age is a different measurement, so the cache is dropped for it.
+// kept size may change without the statistics moving: a different window or a different age
+// is a different measurement, so the cache is dropped for it.
 func (s *Storage) retain(options StorageOptions) {
-	if options.Sampling != s.options.Sampling || options.Validity != s.options.Validity {
+	if options.Window != s.options.Window || options.Validity != s.options.Validity {
 		s.stats = Stats{}
 	}
 	if options.Retained != s.options.Retained {
@@ -195,7 +195,7 @@ func (s *Storage) badCheck(at time.Time, d RTT) bool {
 }
 
 // Update updates the last history, which is what a check the connections asked for does:
-// it replaces the latest result instead of adding one, so the sampling stays as even as the
+// it replaces the latest result instead of adding one, so the checks stay as even as the
 // interval made it. The result is the answer to the question the failed connections raised,
 // so a failed one suspends the node until a check passes, see Stats.Suspended.
 func (s *Storage) Update(d RTT) {

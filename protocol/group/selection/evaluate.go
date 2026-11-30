@@ -326,7 +326,7 @@ func (s WindowSeries) statsOf(checks []*healthcheck.History, longRun float64) he
 // longRunAt returns the failure estimate the storage held when the check at offset was the
 // newest one: everything from there back, replayed, see healthcheck.ReplayFailureRateLong. A
 // history that does not reach behind the window has nothing to replay and reports no
-// estimate, which is what a group that keeps only its sampling would have had. The interval
+// estimate, which is what a group that keeps only its window would have had. The interval
 // sizes the prior the replay starts from, the same way the group's own storage does.
 func (s WindowSeries) longRunAt(offset int, interval time.Duration) float64 {
 	if offset >= len(s.Checks) {

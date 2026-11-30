@@ -121,22 +121,21 @@ func (g *Group) HealthWindows(options adapter.HealthWindowsOptions) adapter.Heal
 }
 
 // ResizeHealthHistory implements adapter.HealthHistoryResizer. The checks already collected
-// are kept: only the sizes of the history change.
+// are kept: only how many are held behind the window changes.
 //
-// The sampling is what the ranking reads, so the nodes are rebuilt with it: the share of
-// failures a node may have is a number of checks, and it has to stay that number of checks
-// rather than turn into a different limit.
-func (g *Group) ResizeHealthHistory(sampling uint, extra uint) adapter.HealthHistory {
+// The window is not part of it: it follows from the interval, so the ranking reads the same
+// checks whatever extra is asked for. The extra ones are read by the report alone.
+func (g *Group) ResizeHealthHistory(extra uint) adapter.HealthHistory {
 	if g.HealthCheck == nil {
 		// the group is not started yet, there is no history to keep
 		return adapter.HealthHistory{}
 	}
-	options := g.HealthCheck.ConfigureHistory(sampling, extra)
-	// the ranking is stale as soon as the sampling it was built from moves
+	options := g.HealthCheck.ConfigureHistory(extra)
+	// the ranking is stale as soon as the history it was built from moves
 	g.Invalidate()
 	return adapter.HealthHistory{
-		Sampling: options.Sampling,
-		Extra:    options.Retained - options.Sampling,
+		Window:   options.Window,
+		Extra:    options.Retained - options.Window,
 		Retained: options.Retained,
 		Span:     (options.Interval * time.Duration(options.Retained)).String(),
 	}

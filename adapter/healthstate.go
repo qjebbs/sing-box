@@ -2,7 +2,7 @@ package adapter
 
 import "time"
 
-// HealthState is what a health check keeps across rounds, the part the sampling window does
+// HealthState is what a health check keeps across rounds, the part the window does
 // not hold: the floor of the node, how often it has failed, and how often it fell short of
 // what it can do, over the last few hours.
 //

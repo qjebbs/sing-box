@@ -49,7 +49,6 @@ func (s *fakeStateStore) SaveHealthStates(fingerprint []byte, states map[string]
 
 func newStoredCheck(store adapter.HealthStateStore) *HealthCheck {
 	check := newConfigurable(&option.HealthCheckOptions{
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	})
 	check.mergedProviders = newMergedProvider()
@@ -112,7 +111,6 @@ func TestRestoredFloorIsUsedBeforeTheWindowFills(t *testing.T) {
 	store := &fakeStateStore{}
 	store.SaveHealthStates(healthStateFingerprint(option.HealthCheckOptions{
 		URL:      "https://example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	}), map[string]adapter.HealthState{
 		"node": {Floors: floorValues(now.Add(-2*time.Hour), 150), FloorsAt: now.Add(-2 * time.Hour)},
@@ -120,7 +118,6 @@ func TestRestoredFloorIsUsedBeforeTheWindowFills(t *testing.T) {
 
 	check := newConfigurable(&option.HealthCheckOptions{
 		URL:      "https://example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	})
 	check.stateKey = healthStateFingerprint(*check.options)
@@ -243,7 +240,7 @@ func TestStateCarriesTheWholeDayOfSlots(t *testing.T) {
 	// back into the window it was measured in, so a restart does not have to measure the rest
 	// of the day again. Only the moment the values were read travels with them.
 	now := time.Now()
-	options := StorageOptions{Sampling: 10, Validity: 20 * time.Minute, Interval: 2 * time.Minute}
+	options := StorageOptions{Window: 10, Validity: 20 * time.Minute, Interval: 2 * time.Minute}
 	storages := NewStorages(options)
 	storages.access.Lock()
 	storage := storages.storageOf("node")
@@ -281,7 +278,7 @@ func TestRestoreSeedsTheNodeBeforeItIsMeasured(t *testing.T) {
 	// The state is in place before the first check arrives, which is what makes the first
 	// window of the run read the floor of the previous one instead of starting over.
 	now := time.Now()
-	storages := NewStorages(StorageOptions{Sampling: 10, Validity: 20 * time.Minute, Interval: 2 * time.Minute})
+	storages := NewStorages(StorageOptions{Window: 10, Validity: 20 * time.Minute, Interval: 2 * time.Minute})
 	storages.Restore("node", adapter.HealthState{Floors: floorValues(now.Add(-time.Hour), 120), FloorsAt: now.Add(-time.Hour)}, now)
 	for i := 0; i < 10; i++ {
 		storages.Put("node", RTT(500))
@@ -315,14 +312,13 @@ func TestHealthStateFingerprintFollowsTheMeasurement(t *testing.T) {
 	// and the record is dropped for it.
 	base := option.HealthCheckOptions{
 		URL:      "https://example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	}
 	fingerprint := healthStateFingerprint(base)
 	variants := []option.HealthCheckOptions{
-		{URL: "https://example.org", Sampling: 10, Interval: badoption.Duration(2 * time.Minute)},
-		{URL: "https://example.com", Sampling: 10, Interval: badoption.Duration(2 * time.Minute), RelayPath: []string{"relay"}},
-		{URL: "https://example.com", Sampling: 10, Interval: badoption.Duration(2 * time.Minute), RelayPath: []string{"relay", "exit"}},
+		{URL: "https://example.org", Interval: badoption.Duration(2 * time.Minute)},
+		{URL: "https://example.com", Interval: badoption.Duration(2 * time.Minute), RelayPath: []string{"relay"}},
+		{URL: "https://example.com", Interval: badoption.Duration(2 * time.Minute), RelayPath: []string{"relay", "exit"}},
 	}
 	for _, variant := range variants {
 		if string(healthStateFingerprint(variant)) == string(fingerprint) {
@@ -336,20 +332,17 @@ func TestHealthStateFingerprintFollowsTheMeasurement(t *testing.T) {
 
 func TestHealthStateFingerprintIgnoresTheWindow(t *testing.T) {
 	t.Parallel()
-	// A floor is the smallest check of a day, so the size of the window it was taken from and
-	// how often it was taken do not change what the node can do: tuning either must not throw
-	// away a day of evidence.
+	// A floor is the smallest check of a day, so how often it was taken does not change what
+	// the node can do: changing the interval must not throw away a day of evidence.
 	base := option.HealthCheckOptions{
 		URL:      "https://example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	}
 	fingerprint := healthStateFingerprint(base)
 	for _, variant := range []option.HealthCheckOptions{
-		{URL: "https://example.com", Sampling: 1, Interval: badoption.Duration(2 * time.Minute)},
-		{URL: "https://example.com", Sampling: 50, Interval: badoption.Duration(2 * time.Minute)},
-		{URL: "https://example.com", Sampling: 10, Interval: badoption.Duration(10 * time.Second)},
-		{URL: "https://example.com", Sampling: 10, Interval: badoption.Duration(5 * time.Minute)},
+		{URL: "https://example.com", Interval: badoption.Duration(10 * time.Second)},
+		{URL: "https://example.com", Interval: badoption.Duration(2 * time.Minute)},
+		{URL: "https://example.com", Interval: badoption.Duration(5 * time.Minute)},
 	} {
 		if string(healthStateFingerprint(variant)) != string(fingerprint) {
 			t.Fatalf("want the same fingerprint for %+v", variant)
@@ -412,7 +405,6 @@ func TestHealthCheckWritesAndReadsItsCacheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cache.db")
 	options := &option.HealthCheckOptions{
 		URL:      "https://example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	}
 
@@ -440,7 +432,6 @@ func TestHealthCheckIgnoresACacheFileOfAnotherMeasurement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cache.db")
 	first, closeFirst := newHealthCheckWithCacheFile(t, path, &option.HealthCheckOptions{
 		URL:      "https://example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	})
 	for i := 0; i < 10; i++ {
@@ -452,7 +443,6 @@ func TestHealthCheckIgnoresACacheFileOfAnotherMeasurement(t *testing.T) {
 	// Same nodes, another target: the floor of the other path says nothing about this one.
 	second, closeSecond := newHealthCheckWithCacheFile(t, path, &option.HealthCheckOptions{
 		URL:      "https://example.org",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	})
 	defer closeSecond()
@@ -682,12 +672,10 @@ func TestTwoChecksWithDifferentTargetsKeepTheirOwnNodes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cache.db")
 	firstOptions := &option.HealthCheckOptions{
 		URL:      "https://first.example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	}
 	secondOptions := &option.HealthCheckOptions{
 		URL:      "https://second.example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	}
 	ctx, closeCache := newCacheContext(t, path)
@@ -733,7 +721,6 @@ func TestTwoChecksWithTheSamePathKeepTheNodesOfBoth(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cache.db")
 	options := &option.HealthCheckOptions{
 		URL:      "https://same.example.com",
-		Sampling: 10,
 		Interval: badoption.Duration(2 * time.Minute),
 	}
 	ctx, closeCache := newCacheContext(t, path)

@@ -9,7 +9,6 @@ When object:
 ```json
 {
   "interval": "5m",
-  "sampling": 10,
   "url": "https://www.gstatic.com/generate_204",
   "idle_timeout": "30m",
   "relay_path": [
@@ -45,7 +44,6 @@ Each entry of the top-level `health_checks` uses the same object structure, with
     {
       "tag": "default",
       "interval": "5m",
-      "sampling": 10,
       "url": "https://www.gstatic.com/generate_204"
     }
   ]
@@ -60,11 +58,25 @@ Each entry of the top-level `health_checks` uses the same object structure, with
 
 #### interval
 
-The interval of health check for each node. Must be greater than `10s`, default is `5m`.
+The interval of health check for each node. Must be greater than `10s`, default is `5m`, and `2m` is recommended.
 
-#### sampling
+The window and the number of checks the delay statistics read follow from it.
 
-The number of recent health check results to sample. Must be greater than `0`, default is `10`.
+```
+checks = max(8, ceil(20 minutes / interval))
+```
+
+That is, the window is never shorter than 20 minutes and never holds fewer than 8 checks. For example:
+
+| `interval` | Checks | Span |
+| --- | --- | --- |
+| `1m` | 20 | 20 minutes |
+| `2m` | 10 | 20 minutes |
+| `5m` | 8 | 40 minutes |
+| `10m` | 8 | 80 minutes |
+
+The window is not left to the user: it is held between "enough samples" and "close to now" at
+once, and a value outside them does not fail, it only ranks the nodes worse.
 
 #### url
 
@@ -111,32 +123,3 @@ The check chain will be: `the checked node of Entry Group` -> `Hop` -> `Exit`
 
 If not, it would be almost impossible to detect such nodes, which are fine to use directly, but not when they're used as an upstream, due to audit rules and other reasons.
 Configuring this item can also avoid the server from hijacking the test request, and improve the accuracy of the health check.
-
-### Recommended configuration
-
-The `quick` and `idle` objectives base their delay statistics on the most recent `sampling`
-checks, over a window of `interval × sampling`; failure eligibility is decided separately by the
-5 minute near-term weight and does not use this window. Recommended:
-
-| Case | `interval` | `sampling` | Span |
-| --- | --- | --- | --- |
-| Everyday load balancing (recommended) | `2m` | `10` | 20 minutes |
-| Few nodes, cheap checks | `1m` | `15` | 15 minutes |
-| Many nodes, steadier | `2m` | `15` | 30 minutes |
-| The defaults, limited checks (span beyond the recommendation) | `5m` | `10` | 50 minutes |
-
-For load balancing, at least 10 samples, and no more than 30 minutes of span.
-
-`urltest` uses a single node, so a 10 minute window is enough and there is no reason to stretch the
-span for more samples:
-
-| Case | `interval` | `sampling` | Span |
-| --- | --- | --- | --- |
-| Recommended (half the checks) | `2m` | `5` | 10 minutes |
-| Changes found sooner | `1m` | `10` | 10 minutes |
-
-Both cover the same span, and the measured agreement of the pick between them is within noise.
-`2m × 5` holds only five samples, so its median is coarser and the resolution margin of the band is
-about 1.4 times wider, and it sees any change up to two minutes later: the interval is the reaction
-granularity. Beyond 10 minutes of span, the node a window picks stops matching how it behaves
-afterwards.

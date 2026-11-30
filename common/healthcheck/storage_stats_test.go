@@ -12,7 +12,7 @@ import (
 func TestStorageStats(t *testing.T) {
 	t.Parallel()
 	rtts := []healthcheck.RTT{60, 140, 60, 140, 60, 60, 140, 60, 140}
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 4, Validity: time.Hour})
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 4, Validity: time.Hour})
 	for _, rtt := range rtts {
 		s.Put(rtt)
 	}
@@ -75,7 +75,7 @@ func TestASingleCheckSetsTheFloor(t *testing.T) {
 	// An idle node is probed once a window, and the window the statistics read is shorter than
 	// the gap between two probes: its round holds that one check and nothing else. The floor has
 	// to come from it all the same, or a group that is never used would never get one.
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 10, Validity: 22 * time.Minute})
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 10, Validity: 22 * time.Minute})
 	s.Put(150)
 	if got := s.Stats().Floor; got != 150 {
 		t.Fatalf("want the floor of the single check, 150, got %d", got)
@@ -87,7 +87,7 @@ func TestFloorBeforeTheCheck(t *testing.T) {
 	// A window of one check cannot say whether the floor was measured before it or by it, and
 	// that is the only thing the idle objective needs from the floor there: a floor that was
 	// already there is a comparison, a floor the check set is the check read against itself.
-	cold := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 10, Validity: 22 * time.Minute})
+	cold := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 10, Validity: 22 * time.Minute})
 	cold.Put(150)
 	if stats := cold.Stats(); stats.Floor != 150 || stats.FloorBefore {
 		t.Fatalf("want the first check to be its own floor, got floor %v, before %v", stats.Floor, stats.FloorBefore)
@@ -97,7 +97,7 @@ func TestFloorBeforeTheCheck(t *testing.T) {
 	// two is faster. A check that lowers the floor is the node at its best right now, and its
 	// share over the floor is zero, which is the smallest score there is rather than a
 	// measurement of its own delay, see idleScore.
-	after := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 1, Validity: time.Minute})
+	after := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 1, Validity: time.Minute})
 	after.Put(300)
 	after.Put(200)
 	if stats := after.Stats(); stats.All != 1 || stats.Floor != 200 || !stats.FloorBefore {
@@ -110,7 +110,7 @@ func TestTheFloorIsWrittenByTheCheckNotByTheRead(t *testing.T) {
 	t.Parallel()
 	// A check fills its slot when it is measured, so the floor is there even when nothing read
 	// the statistics while the check was still inside the window: an idle group is not read.
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 10, Validity: time.Nanosecond})
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 10, Validity: time.Nanosecond})
 	s.Put(150)
 	if got := s.Stats().Floor; got != 150 {
 		t.Fatalf("want the floor of the check once its window expired, 150, got %d", got)
@@ -121,7 +121,7 @@ func TestStorageStatsFirstCheckFailed(t *testing.T) {
 	t.Parallel()
 	// A node that only failed has no delay to report, and the zero of a missing value
 	// would read like the best possible result.
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 10, Validity: time.Hour})
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 10, Validity: time.Hour})
 	s.Put(healthcheck.Failed)
 	want := healthcheck.Stats{
 		All:    1,
@@ -136,7 +136,7 @@ func TestStorageStatsMostlyFail(t *testing.T) {
 	// A node failing most of its checks is described by the delay of the two that
 	// worked: its reliability is not a delay, and hiding it in the delays made it look
 	// like the most stable node of all.
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 10, Validity: time.Hour})
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 10, Validity: time.Hour})
 	for i := 0; i < 8; i++ {
 		s.Put(healthcheck.Failed)
 	}
@@ -162,7 +162,7 @@ func TestStorageStatsMostlyFail(t *testing.T) {
 func TestStorageStatsIgnoreOutdated(t *testing.T) {
 	t.Parallel()
 	rtts := []healthcheck.RTT{60, 140, 60, 140}
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: 4, Validity: time.Duration(10) * time.Millisecond})
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Window: 4, Validity: time.Duration(10) * time.Millisecond})
 	for i, rtt := range rtts {
 		if i == 2 {
 			// wait for previous 2 outdated
@@ -388,7 +388,7 @@ func TestStatsOfMatchesStorage(t *testing.T) {
 	// The prior of the failure estimate is sized by the interval the checks were taken at,
 	// so the storage and the replay have to be given the same one.
 	const interval = time.Minute
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: uint(len(rtts)), Validity: time.Hour, Interval: interval})
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Window: uint(len(rtts)), Validity: time.Hour, Interval: interval})
 	for _, rtt := range rtts {
 		s.Put(rtt)
 	}
@@ -433,12 +433,12 @@ func TestStorageKeepsMoreThanTheWindow(t *testing.T) {
 	// window alone.
 	rtts := []healthcheck.RTT{60, 140, 60, 140, 60, 60, 140, 60, 45, 200}
 	window := healthcheck.NewStorage(healthcheck.StorageOptions{
-		Sampling: 4,
+		Window:   4,
 		Validity: time.Hour,
 		Retained: 4,
 	})
 	kept := healthcheck.NewStorage(healthcheck.StorageOptions{
-		Sampling:  4,
+		Window:    4,
 		Validity:  time.Hour,
 		Retained:  uint(len(rtts)),
 		Retention: time.Hour,
@@ -462,41 +462,44 @@ func TestStorageKeepsMoreThanTheWindow(t *testing.T) {
 
 func TestStoragesResizeKeepsTheHistory(t *testing.T) {
 	t.Parallel()
-	storages := healthcheck.NewStorages(healthcheck.StorageOptions{Sampling: 4, Validity: time.Hour})
+	// The window here is the eight checks a two-and-a-half-minute interval reads, the fewest
+	// it can be; the resize moves only the checks kept behind it.
+	const interval = 150 * time.Second
+	storages := healthcheck.NewStorages(healthcheck.StorageOptions{Window: 8, Validity: time.Hour, Interval: interval})
 	put := func(values ...healthcheck.RTT) {
 		for _, value := range values {
 			storages.Put("node", value)
 		}
 	}
-	put(60, 140, 60, 140)
-	if got := len(storages.All("node")); got != 4 {
-		t.Fatalf("want the four checks of the window, got %d", got)
+	put(60, 140, 60, 140, 60, 140, 60, 140)
+	if got := len(storages.All("node")); got != 8 {
+		t.Fatalf("want the eight checks of the window, got %d", got)
 	}
 
 	// Growing the history keeps what was already collected: a resize must not cost the
 	// user the checks they waited for, which is the whole reason it exists.
-	applied := storages.Resize(4, 6, time.Hour)
-	if applied.Sampling != 4 || applied.Retained != 10 {
-		t.Fatalf("want four checks read out of ten kept, got %v", applied)
+	applied := storages.Resize(6, interval)
+	if applied.Window != 8 || applied.Retained != 14 {
+		t.Fatalf("want eight checks read out of fourteen kept, got %v", applied)
 	}
-	if got := len(storages.All("node")); got != 4 {
+	if got := len(storages.All("node")); got != 8 {
 		t.Fatalf("the resize lost the collected checks: %d left", got)
 	}
 	put(45, 200, 60, 140, 60, 60)
-	if got := len(storages.All("node")); got != 10 {
-		t.Fatalf("want the history to grow to ten checks, got %d", got)
+	if got := len(storages.All("node")); got != 14 {
+		t.Fatalf("want the history to grow to fourteen checks, got %d", got)
 	}
-	if got := storages.Stats("node").All; got != 4 {
+	if got := storages.Stats("node").All; got != 8 {
 		t.Fatalf("the window moved with the history: %d checks", got)
 	}
 
 	// Shrinking keeps the newest checks, and still leaves the window alone.
-	newest := delaysOf(storages.All("node")[:4])
-	storages.Resize(4, 0, time.Hour)
+	newest := delaysOf(storages.All("node")[:8])
+	storages.Resize(0, interval)
 	if kept := delaysOf(storages.All("node")); !reflect.DeepEqual(kept, newest) {
 		t.Fatalf("the shrink kept %v instead of the newest %v", kept, newest)
 	}
-	if got := storages.Stats("node").All; got != 4 {
+	if got := storages.Stats("node").All; got != 8 {
 		t.Fatalf("the window moved with the history: %d checks", got)
 	}
 }

@@ -74,8 +74,8 @@ type Stats struct {
 	FailureNearTotal float64
 	// FailureRateLong is FAILR_LONG of the docs: F(τ_L), how often the node has failed over
 	// the last few hours, estimated in wall-clock time and outliving the window, see
-	// longRunFailure. Fail over All describes the checks the sampling read; this describes
-	// the node. FailureRate reads it together with the window and takes the larger.
+	// longRunFailure. Fail over All describes the checks the window read; this describes the
+	// node. FailureRate reads it together with the window and takes the larger.
 	FailureRateLong float64
 	Median          RTT // median RTT of all health checks
 	Latest          RTT // latest RTT of all health checks
@@ -158,8 +158,8 @@ func (s *Storage) refreshStats(now time.Time) {
 	var expiresAt time.Time
 	fail := 0
 	var failureNear, failureNearTotal float64
-	for i := 0; i < s.history.Length() && uint(i) < s.options.Sampling; i++ {
-		// from latest to oldest, up to the sampling the statistics read
+	for i := 0; i < s.history.Length() && uint(i) < s.options.Window; i++ {
+		// from latest to oldest, up to the window the statistics read
 		history, _ := s.history.At(i)
 		itemExpiresAt := history.Time.Add(s.options.Validity)
 		if itemExpiresAt.Before(now) {
