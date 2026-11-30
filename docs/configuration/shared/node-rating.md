@@ -28,7 +28,7 @@ FAILR_NEAR  = F(τ_N)                         # recent failure rate, in the wind
 FAILR_LONG  = F(τ_L)                         # long-run failure rate, across windows, τ_L = 25 minutes
 FAILR       = max(FAILR_NEAR, FAILR_LONG)    # failure rate, the larger of the two horizons
 PRES        = max(0, MED − FLOOR) / FLOOR
-BAD         = B(τ_B) / W(τ_B)                # steady estimate, τ_B = 90 minutes
+BAD         = B(τ_B) / W(τ_B)                # steady estimate, τ_B = 60 minutes
 COST        = MED + JIT
 FAIL_COST   = min(TIMEOUT, 3 × COST)
 
@@ -111,18 +111,6 @@ It answers "is it still failing now", five times shorter than `FAILR_LONG`. The 
 
 The long-run failure rate `FAILR_LONG` answers a different question: among the qualified candidates, which one is more likely to fail.
 These candidates have had no full failure in the last few minutes, but `FAILR_NEAR` in the score can still be non-zero: a node that has just recovered still carries the remaining weight, and the score keeps pricing it down.
-`τ_L` sets how short an outage has to be to read as partial, and how long a recovery waits to be forgiven. An outage longer than about `2.3τ_L` already reads 1, so a longer one asks for no longer a constant:
-
-```sh
-an outage of T minutes     F ≈ 1 − e^{−T/τ_L}
-t minutes after it ends    F ≈ e^{−t/τ_L}
-
-20 minutes of failure reads at least 0.5   →  τ_L ≤ 29
-60 minutes reads at least 0.9              →  τ_L ≤ 26
-clean again within an hour                 →  τ_L ≤ 26
-```
-
-It also has to stay well above `τ_N = 5 minutes`, and hold a dozen checks. Twenty-five minutes.
 `W` does not start at zero. It starts at `T_PRIOR / Δ`, the weight of the clean checks over that span, so a cold start reads as "never seen failing" rather than "seen failing". Starting from zero, one failure would put `F(τ_L)` at `1.0` — right after startup, before the network is ready, every node's first check fails, and every node would carry a near-perfect estimate for an hour. The prior is a lump of weight that decays with everything else, so what it sets is the warm-up: how long an estimate stays pulled towards clean before the observed checks outweigh it. Counting it in checks makes that warm-up a function of the interval — the horizon holds about `τ/Δ` checks, so ten of them hold an estimate down for `τ·ln(1 + 10Δ/τ)`, about 18 minutes at a two-minute interval and two hours at thirty. As a span, `prior = T_PRIOR/Δ`, the warm-up is `τ·ln(1 + T_PRIOR/τ)`, the same at every spacing. It decays with the checks it stands for, so with enough history it can be ignored. With the cache file on, the restored history takes its place.
 It discriminates far less than delay does, and mostly breaks ties when delays are close, separating "fast but drops" from "slightly slower but steady"; it does not overturn "the fast one is still fastest".
 
@@ -199,6 +187,21 @@ The sum of squared weights over `τ` is the sum of weights over `τ/2`. `W` cach
 ```
 
 Power sums are the only family that joins this way: advancing `Σ φ(wᵢ)` from a cache requires `φ(w(a) · w(b)) = φ(w(a)) · φ(w(b))`, whose continuous solutions are `φ(x) = x^k`. `W` is `k = 1`, `Q` is `k = 2`.
+
+**How a horizon is chosen.** The three horizons share one response curve; only the subject differs:
+
+```sh
+a change reads 0.2 of the way    0.22 τ
+halfway                          0.69 τ
+0.9 of the way                   2.30 τ
+```
+
+`τ_N = 5 minutes` answers "is it failing now" and is a gate, so it has to clear within a round. `τ_L` and `τ_B` both answer "how has it been lately", so their horizons follow how fast their subject changes, not how often the node is checked — the subject is a property of the node, and the check rate only decides how well it is measured. Above about `2.3τ` a change reads fully, so a four-hour outage, a half-day one, or slower queueing all ask for no longer a constant.
+
+- `τ_L = 25 minutes`: 20 minutes of failure read at least 0.5 (`τ ≤ 29`), 60 minutes at least 0.9 (`≤ 26`), and a recovered node reads clean within the hour (`≤ 26`).
+- `τ_B = 60 minutes`: the same nodes differ by a median of 0.16 and at most 0.59 between afternoon and evening, one moves by 0.7 inside twenty minutes, and a regime lasts hours — 90 minutes needs 62 to read a step halfway and misses an evening peak.
+
+The lower bound comes from resolution: `τ_L` has to stay well above `τ_N`, and `τ_B` has to keep `SE(BAD)` under the tolerance at the default five-minute interval, where 45 minutes already reaches 50 points.
 
 ## Tolerance Band
 
@@ -430,7 +433,7 @@ The number of slots sets the time resolution, and how many probes each slot hold
 
 ### Why the Floor, the Failure Rate and the Weights of BAD Are Cached
 
-Three pieces of state live outside the window: the baseline, the long-run failure rate and the long-run BAD. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` and `BAD` are restored from the cache, so the score still holds down a node that just failed or fell short. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only `sampling` checks (`sampling × interval`), while the other pieces look back 24 hours, `τ_L = 25` minutes and `τ_B = 90` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` and `BAD` have no evidence until the node **fails or falls short again**.
+Three pieces of state live outside the window: the baseline, the long-run failure rate and the long-run BAD. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` and `BAD` are restored from the cache, so the score still holds down a node that just failed or fell short. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only `sampling` checks (`sampling × interval`), while the other pieces look back 24 hours, `τ_L = 25` minutes and `τ_B = 60` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` and `BAD` have no evidence until the node **fails or falls short again**.
 
 The samples of the window are not kept — twenty minutes rebuilds them, while holding on to those hundreds of checks would take two orders of magnitude more space.
 
@@ -477,7 +480,7 @@ BAD     = B(τ_B) / W(τ_B)
 SE(BAD) = √( BAD × (1 − BAD) × Q(τ_B) / W(τ_B)² )
 ```
 
-The numerator `B(τ_B)` is the weight of the bad checks, failures included, and the denominator `W(τ_B)` the weight of every check over the same horizon, with `Q(τ_B) = Σw²` the sum of their squares. A check is bad by the floor the node had **when the check arrived**: the floor moves later, and a bad check already recorded is not re-judged because the floor dropped afterwards, or the history would move with it. `SE(BAD)` is computed from these three sums directly, with no need to fold them into an "effective sample size". `τ_B` is taken long enough that `SE(BAD)` is small: 90 minutes by default, where ten equal checks give a standard error of 0.135 (68 points), thirty give 0.078 (39) and sixty give 0.055 (28). A longer horizon would make `BAD` too slow to follow the node, so this is a steady estimate, not a frozen one.
+The numerator `B(τ_B)` is the weight of the bad checks, failures included, and the denominator `W(τ_B)` the weight of every check over the same horizon, with `Q(τ_B) = Σw²` the sum of their squares. A check is bad by the floor the node had **when the check arrived**: the floor moves later, and a bad check already recorded is not re-judged because the floor dropped afterwards, or the history would move with it. `SE(BAD)` is computed from these three sums directly, with no need to fold them into an "effective sample size".
 
 Nodes with `BAD = 0` are unaffected: the steady estimate is zero too. `SE(BAD)` also collapses to zero at `BAD = 1`, but a node that reaches 1 already scores above 500, far from any band, and is not kept by hysteresis. The nodes that need the horizon are the ones with some bad checks that are not yet steady — exactly the ones that push their score back and forth beyond `PRES`.
 

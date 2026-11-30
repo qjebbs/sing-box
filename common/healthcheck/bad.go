@@ -7,12 +7,14 @@ import "time"
 // different stretch of time at one interval and at another, and this estimate describes how
 // often the node falls short over time.
 //
-// It is longer than longFailureTimeConstant because it counts the checks that were merely
-// slow as well as the ones that failed, and a single slow check is the weakest evidence of
-// the two. A window of ten checks can move its share by a tenth, which is 50 points of the
-// idle score; the horizon has to hold enough checks for that step to be smaller than the
-// tolerance.
-const badTimeConstant = 90 * time.Minute
+// What it measures is a share of the node's own time, so the constant follows how fast that
+// share changes, not how often the node is checked: a node's share differs by 0.16 between
+// afternoon and evening and can move by 0.7 inside twenty minutes, while a regime lasts
+// hours. A step is read halfway in 0.69τ and fully in 2.3τ, so 60 minutes follows a regime
+// within the hour it changes in, while 90 is still catching up when an evening peak ends.
+// Shorter, and the horizon no longer holds the twenty-some checks the default five-minute
+// interval needs for its error to stay under the tolerance.
+const badTimeConstant = 60 * time.Minute
 
 // badCheckMultiple is 2 of the docs in BAD, how much slower than the floor a check has to
 // be to count as bad: at twice the fastest the node has been, the wait has not grown by a
