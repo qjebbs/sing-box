@@ -48,7 +48,7 @@ func TestReplayFailureRateStartsFromAPrior(t *testing.T) {
 	// A cold start is a node nobody has seen fail: one failing check must not outweigh the
 	// ten that were never seen, or a network blip at start-up would be reported as a node
 	// that fails every time for an hour.
-	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, true)); rate > 0.1 {
+	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, true), time.Minute); rate > 0.1 {
 		t.Fatalf("want the first failing check to stay under a tenth, got %v", rate)
 	}
 	// The prior is evidence like any other and fades with it: a node that has really been
@@ -57,13 +57,13 @@ func TestReplayFailureRateStartsFromAPrior(t *testing.T) {
 	for i := range always {
 		always[i] = true
 	}
-	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, always...)); rate < 0.95 {
+	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, always...), time.Minute); rate < 0.95 {
 		t.Fatalf("want a node that never passed to read as failing, got %v", rate)
 	}
-	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, false)); rate != 0 {
+	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, false), time.Minute); rate != 0 {
 		t.Fatalf("want zero for a check that passed, got %v", rate)
 	}
-	if rate := healthcheck.ReplayFailureRateLong(nil); rate != 0 {
+	if rate := healthcheck.ReplayFailureRateLong(nil, time.Minute); rate != 0 {
 		t.Fatalf("want no estimate without checks, got %v", rate)
 	}
 }
@@ -83,7 +83,7 @@ func TestReplayFailureRateLooksBackInTime(t *testing.T) {
 		{30 * time.Second, 20},
 		{15 * time.Second, 40},
 	} {
-		rate := healthcheck.ReplayFailureRateLong(settledOf(now, each.gap, outcomesOf(each.fails, each.fails)...))
+		rate := healthcheck.ReplayFailureRateLong(settledOf(now, each.gap, outcomesOf(each.fails, each.fails)...), each.gap)
 		if math.Abs(rate-want) > 3e-2 {
 			t.Fatalf("want about %v for ten minutes of failures in %d checks, got %v", want, each.fails, rate)
 		}
@@ -98,7 +98,7 @@ func TestReplayFailureRateLooksBackInTime(t *testing.T) {
 	}
 	// Failing for one time constant out of a settled history is sixty-three percent of it,
 	// which is the whole point of an exponential memory: there is no fixed window to fill.
-	if rate := healthcheck.ReplayFailureRateLong(settledOf(now, time.Minute, outcomesOf(45, 45)...)); math.Abs(rate-(1-math.Exp(-1))) > 1e-2 {
+	if rate := healthcheck.ReplayFailureRateLong(settledOf(now, time.Minute, outcomesOf(45, 45)...), time.Minute); math.Abs(rate-(1-math.Exp(-1))) > 1e-2 {
 		t.Fatalf("want %v for one time constant of failures, got %v", 1-math.Exp(-1), rate)
 	}
 }
@@ -110,7 +110,7 @@ func TestReplayFailureRateForgetsAnOutage(t *testing.T) {
 	// and it keeps going down without anything having to be timed or swept.
 	outage := append(outcomesOf(200, 0), outcomesOf(10, 10)...)
 	outage = append(outage, outcomesOf(45, 0)...)
-	rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, outage...))
+	rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, outage...), time.Minute)
 	if want := (1 - math.Exp(-10.0/45.0)) * math.Exp(-45.0/45.0); math.Abs(rate-want) > 1e-2 {
 		t.Fatalf("want about %v after the outage, got %v", want, rate)
 	}
@@ -118,7 +118,7 @@ func TestReplayFailureRateForgetsAnOutage(t *testing.T) {
 	// nothing at all by now.
 	outage = append(outcomesOf(200, 0), outcomesOf(10, 10)...)
 	outage = append(outage, outcomesOf(48*60, 0)...)
-	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, outage...)); rate > 1e-9 {
+	if rate := healthcheck.ReplayFailureRateLong(historyOf(now, time.Minute, outage...), time.Minute); rate > 1e-9 {
 		t.Fatalf("want nothing left a day later, got %v", rate)
 	}
 }

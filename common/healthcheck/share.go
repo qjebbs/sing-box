@@ -41,6 +41,28 @@ func (e ShareEstimate) StandardError() float64 {
 	return math.Sqrt(math.Max(0, rate*(1-rate)*e.Square/(e.Weight*e.Weight)))
 }
 
+// sharePriorTime is T_PRIOR of the docs: the clean history an estimate starts with, as a
+// duration rather than a number of checks.
+//
+// The prior is a lump of weight that decays with everything else, so what it decides is the
+// warm-up: how long an estimate stays pulled towards clean before the checks outweigh it,
+// τ·ln(1 + prior·Δ/τ). Counted in checks, that warm-up depends on the interval — the horizon
+// holds about τ/Δ checks, so ten of them hold an estimate down for about 18 minutes at a
+// two-minute interval and for two hours at thirty. As a span, prior = T_PRIOR/Δ, the warm-up
+// is τ·ln(1 + T_PRIOR/τ) at every spacing. It is also what "ten clean checks" meant at the
+// two minutes it was written for.
+const sharePriorTime = 20 * time.Minute
+
+// priorOf returns T_PRIOR / Δ of the docs: the weight the prior holds when the checks are
+// interval apart. An interval that is not known falls back to one check, which is the
+// smallest evidence a prior can stand for.
+func priorOf(interval time.Duration) float64 {
+	if interval <= 0 {
+		return 1
+	}
+	return float64(sharePriorTime) / float64(interval)
+}
+
 // longRunShare is a share estimated over a wall-clock horizon: the state every long-run
 // estimate shares, whatever event it counts. It outlives the window, because a window can be
 // clean by chance while the node has been falling short for an hour.

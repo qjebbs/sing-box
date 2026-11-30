@@ -385,7 +385,10 @@ func TestStatsOfMatchesStorage(t *testing.T) {
 	// storage computes for that same window: the evaluation of a window is only worth
 	// reading if it prices the checks the way the group priced them.
 	rtts := []healthcheck.RTT{60, 140, 60, 0, 80, 60, 140, 60, 200, 60}
-	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: uint(len(rtts)), Validity: time.Hour})
+	// The prior of the failure estimate is sized by the interval the checks were taken at,
+	// so the storage and the replay have to be given the same one.
+	const interval = time.Minute
+	s := healthcheck.NewStorage(healthcheck.StorageOptions{Sampling: uint(len(rtts)), Validity: time.Hour, Interval: interval})
 	for _, rtt := range rtts {
 		s.Put(rtt)
 	}
@@ -393,13 +396,13 @@ func TestStatsOfMatchesStorage(t *testing.T) {
 
 	checks := s.All()
 	floor := stats.Floor
-	got := healthcheck.StatsOf(checks, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks), stats.BadLong)
+	got := healthcheck.StatsOf(checks, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks, interval), stats.BadLong)
 	assertStats(t, "StatsOf() - whole history", stats, got)
 
 	// A window of the most recent checks, measured against the same baseline: every
 	// statistic has to come from that window and nothing else.
 	window := checks[:4]
-	got = healthcheck.StatsOf(window, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks), stats.BadLong)
+	got = healthcheck.StatsOf(window, floor, stats.FloorBefore, stats.Expires, healthcheck.ReplayFailureRateLong(checks, interval), stats.BadLong)
 	if got.All != 4 {
 		t.Fatalf("want 4 checks in the window, got %d", got.All)
 	}
@@ -412,7 +415,7 @@ func TestStatsOfMatchesStorage(t *testing.T) {
 	}
 
 	// Without a baseline there is no floor to read a depth against.
-	got = healthcheck.StatsOf(checks, 0, false, stats.Expires, healthcheck.ReplayFailureRateLong(checks), healthcheck.ShareEstimate{})
+	got = healthcheck.StatsOf(checks, 0, false, stats.Expires, healthcheck.ReplayFailureRateLong(checks, interval), healthcheck.ShareEstimate{})
 	if got.Floor != 0 {
 		t.Fatalf("want no baseline, got floor %v", got.Floor)
 	}

@@ -14,12 +14,6 @@ import "time"
 // tolerance.
 const badTimeConstant = 90 * time.Minute
 
-// badPrior is the evidence BAD starts with, in checks: ten clean ones. A cold start is a
-// node nobody has seen fall short, and the first bad check must not outweigh the ten that
-// follow it. The prior is weighted like any other evidence and fades with it, so once the
-// history is long enough it makes no difference at all.
-const badPrior = 10
-
 // badCheckMultiple is 2 of the docs in BAD, how much slower than the floor a check has to
 // be to count as bad: at twice the fastest the node has been, the wait has not grown by a
 // jitter, it has been doubled.
@@ -60,12 +54,14 @@ type longRunBad struct {
 	square float64
 }
 
-// observe folds one check in.
-func (b *longRunBad) observe(at time.Time, bad bool) {
+// observe folds one check in. The prior is T_PRIOR/Δ, the clean history a cold start is
+// read against, see sharePriorTime: it outweighs the first bad check the way ten clean
+// checks do at a two-minute interval, whatever interval the node is checked at.
+func (b *longRunBad) observe(at time.Time, bad bool, prior float64) {
 	if b.at.IsZero() {
-		b.square = badPrior
+		b.square = prior
 	}
-	decay := b.longRunShare.observe(at, bad, badTimeConstant, badPrior)
+	decay := b.longRunShare.observe(at, bad, badTimeConstant, prior)
 	b.square = decay*decay*b.square + 1
 }
 

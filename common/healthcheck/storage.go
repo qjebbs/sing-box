@@ -149,8 +149,8 @@ func (s *Storage) Put(d RTT) {
 	}
 	at := now()
 	s.history.Push(History{Time: at, Delay: d})
-	s.failures.observe(at, d == Failed)
-	s.bad.observe(at, s.badCheck(at, d))
+	s.failures.observe(at, d == Failed, s.prior())
+	s.bad.observe(at, s.badCheck(at, d), s.prior())
 	if d != Failed {
 		s.suspended = false
 		// The baseline is filled here, from the check itself, and not from a round of them
@@ -165,6 +165,12 @@ func (s *Storage) Put(d RTT) {
 	}
 	// statistics is not valid any more
 	s.stats = Stats{}
+}
+
+// prior returns T_PRIOR of the docs, the clean history a cold start is read against, as
+// the weight it holds when checks are options.Interval apart, see sharePriorTime.
+func (s *Storage) prior() float64 {
+	return priorOf(s.options.Interval)
 }
 
 // putBaseline writes a successful check into the baseline. Whether a floor was already
@@ -200,8 +206,8 @@ func (s *Storage) Update(d RTT) {
 	s.history.Replace(History{Time: at, Delay: d})
 	// a check the connections asked for is evidence about the node like any other: it is
 	// the second half of what a failed connection already said
-	s.failures.observe(at, d == Failed)
-	s.bad.observe(at, s.badCheck(at, d))
+	s.failures.observe(at, d == Failed, s.prior())
+	s.bad.observe(at, s.badCheck(at, d), s.prior())
 	if d != Failed {
 		s.putBaseline(at, d)
 	}

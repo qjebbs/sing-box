@@ -14,16 +14,21 @@ SLOT        = the day cut into 48 slots of 30 minutes
 SLOT[k]     = the fastest check seen in slot k
 FLOOR       = min(the slots of the last 24 hours)  # how fast it can be at its best
 fᵢ          = 1 failed / 0 succeeded         # failure indicator of check i
+bᵢ          = 1 bad or failed / 0 otherwise  # bad: xᵢ > 2 × the FLOOR it arrived with
+Δ           = the interval between two checks
+T_PRIOR     = 20 minutes                     # the clean span the prior stands for, weighed as T_PRIOR / Δ
 wᵢ(τ)       = exp(−(t − tᵢ) / τ)             # weight by age
 S(τ)        = Σ wᵢ(τ)·fᵢ                     # weighted failures
-W(τ)        = Σ wᵢ(τ)                        # weighted checks
+B(τ)        = Σ wᵢ(τ)·bᵢ                     # weighted bad checks, failures included
+W(τ)        = Σ wᵢ(τ)                        # weighted checks, starting at T_PRIOR / Δ
+Q(τ)        = Σ wᵢ(τ)²                       # sum of squared weights, what the error of a share needs
 F(τ)        = S(τ) / W(τ)                    # weighted failure rate, 0…1
 FAIL_NEAR   = S(τ_N)                         # near-term failure weight (absolute), what the gate compares
 FAILR_NEAR  = F(τ_N)                         # recent failure rate, in the window, τ_N = 5 minutes
 FAILR_LONG  = F(τ_L)                         # long-run failure rate, across windows, τ_L = 45 minutes
 FAILR       = max(FAILR_NEAR, FAILR_LONG)    # failure rate, the larger of the two horizons
 PRES        = max(0, MED − FLOOR) / FLOOR
-BAD         = min(1, #{xᵢ > 2 × FLOOR} / ALL + FAILR)
+BAD         = B(τ_B) / W(τ_B)                # steady estimate, τ_B = 90 minutes
 COST        = MED + JIT
 FAIL_COST   = min(TIMEOUT, 3 × COST)
 
@@ -46,8 +51,9 @@ Hysteresis:
 ```sh
 sd(x)       = √(Σ(xᵢ − mean(x))² / (n − 1))            # sample standard deviation, what a standard error is estimated from
 sd(d)       = √(Σ(dᵢ − mean(d))² / (n − 1))            # standard deviation of the deviations
+SE(BAD)     = √( BAD × (1 − BAD) × Q(τ_B) / W(τ_B)² )  # error of a weighted share, Q/W² above
 SCORE_SE    = √( (1.2533 × sd(x)/√n)² + (1.858 × sd(d)/√n)² )                          # full score noise of quick
-SCORE_SE    = 1000 × √( (1.2533 × sd(x)/(FLOOR × √n))² + 0.5² × BAD × (1 − BAD)/ALL )  # full score noise of idle
+SCORE_SE    = 1000 × √( (1.2533 × sd(x)/(FLOOR × √n))² + 0.5² × SE(BAD)² )             # full score noise of idle
 NOISE_DIFF  = 2 × √(SCORE_SE_node² + SCORE_SE_best²)   # error of the difference of two scores (2 × SD(D))
 ALLOWANCE   = BAND + min(BAND, NOISE_DIFF)             # how far hysteresis lets a node exceed the band, at most two bands
 ```
@@ -89,13 +95,25 @@ That is, for normal data the median deviation is about `0.6745σ`, and multiplyi
 
 **`F(τ)` is the weighted failure rate**: each failure contributes `exp(−(t − tᵢ) / τ)` by age, 1 at the moment it happens and decaying to 0; the sum is divided by the total weight.
 
+**`FAIL_NEAR`** is the near-term failure weight, tied to eligibility, with a fixed gate: `FAIL_NEAR < 1` is a necessary condition for a node to qualify.
+A fresh failure weighs 1, so the node is immediately disqualified; on the next successful check, if its weight has already fallen below 1, the node returns to the candidates.
+
 **`FAILR_NEAR`** is **the recent failure rate**, that is `F(τ_N)`: the failure rate in the window, with ages decaying at `τ_N`.
 
 **`FAILR_LONG`** is **the long-run failure rate**, that is `F(τ_L)`, with ages decaying at `τ_L`. It and `FAILR_NEAR` are two horizons of the same `F(τ)`: `FAILR_NEAR` covers the last few minutes and decides whether the node can be used right now; `FAILR_LONG` covers tens of minutes and decides whether it is still worth using later.
 
-**`BAD`** is **how often** it queues: the share of checks above twice its floor, plus the share of failures. It is compared with its own floor too, so distance does not matter; one extreme check counts once.
+**`BAD`** is **how often** it queues: the share of checks above twice its own floor, plus the share of failures. It is compared with its own floor too, so distance does not matter, and one extreme check counts once. `BAD` is a share, and a share counted over a short window is noisy, so the score reads a weighted estimate over a long horizon, see "Why BAD Is Estimated Steady". Failures are weighted by `τ_B` inside `BAD`; an outright failure still gates at once through `FAIL_NEAR`.
 
 ---
+
+It is not simply "the last check": only a single failure comes back on the next round, while consecutive failures add up. At a 2 minute interval, two failures in a row still weigh `0.670 + 0.449 = 1.119` on the next success and need one more round; three in a row take about 4 minutes after the last failure, and nine take about 6 minutes, to fall back below the gate.
+It answers "is it still failing now", an order of magnitude shorter than `FAILR_LONG`. The first failure still demotes the node immediately, so the peak-time reaction is unchanged; a sporadic failure in a quiet period decays on its own if it does not recur. There is no need to recognise peak hours: whether the failure continues is the best signal.
+
+The long-run failure rate `FAILR_LONG` answers a different question: among the qualified candidates, which one is more likely to fail.
+These candidates have had no full failure in the last few minutes, but `FAILR_NEAR` in the score can still be non-zero: a node that has just recovered still carries the remaining weight, and the score keeps pricing it down.
+The `τ` of `FAILR_LONG` can only balance two ends — fading an outage that has ended reasonably fast, without being thrown by a single sporadic failure. 45 minutes is the choice: a node that failed for 54 minutes and then recovered should not still be paying for it an hour later.
+`W` does not start at zero. It starts at `T_PRIOR / Δ`, the weight of the clean checks over that span, so a cold start reads as "never seen failing" rather than "seen failing". Starting from zero, one failure would put `F(τ_L)` at `1.0` — right after startup, before the network is ready, every node's first check fails, and every node would carry a near-perfect estimate for an hour. The prior is a lump of weight that decays with everything else, so what it sets is the warm-up: how long an estimate stays pulled towards clean before the observed checks outweigh it. Counting it in checks makes that warm-up a function of the interval — the horizon holds about `τ/Δ` checks, so ten of them hold an estimate down for `τ·ln(1 + 10Δ/τ)`, about 18 minutes at a two-minute interval and two hours at thirty. As a span, `prior = T_PRIOR/Δ`, the warm-up is `τ·ln(1 + T_PRIOR/τ)`, the same at every spacing. It decays with the checks it stands for, so with enough history it can be ignored. With the cache file on, the restored history takes its place.
+It discriminates far less than delay does, and mostly breaks ties when delays are close, separating "fast but drops" from "slightly slower but steady"; it does not overturn "the fast one is still fastest".
 
 Why exponential weighting for the weighted failure rate?
 
@@ -105,17 +123,71 @@ The weight depends only on elapsed time, and two spans can be joined: `w(a + b) 
 
 Among continuous functions that are not identically zero, only the exponential satisfies this, so `w(t) = exp(−t/τ)`. Switch to linear decay, step decay, or a sliding window of fixed count, and the same `τ` no longer means the same span at `1m` and at `5m`.
 
-The near-term failure weight is still tied to eligibility, and the gate is fixed: `FAIL_NEAR < 1` is a necessary condition for a node to qualify.
-A fresh failure weighs 1, so the node is immediately disqualified; on the next successful check, if its weight has already fallen below 1, the node returns to the candidates.
+Here is the proof that a weighted state can cache only its result.
 
-It is not simply "the last check": only a single failure comes back on the next round, while consecutive failures add up. At a 2 minute interval, two failures in a row still weigh `0.670 + 0.449 = 1.119` on the next success and need one more round; three in a row take about 4 minutes after the last failure, and nine take about 6 minutes, to fall back below the gate.
-It answers "is it still failing now", an order of magnitude shorter than `FAILR_LONG`. The first failure still demotes the node immediately, so the peak-time reaction is unchanged; a sporadic failure in a quiet period decays on its own if it does not recur. There is no need to recognise peak hours: whether the failure continues is the best signal.
+**The joining law.** The weight depends on age alone, so two spans join:
 
-The long-run failure rate `FAILR_LONG` answers a different question: among the qualified candidates, which one is more likely to fail.
-These candidates have had no full failure in the last few minutes, but `FAILR_NEAR` in the score can still be non-zero: a node that has just recovered still carries the remaining weight, and the score keeps pricing it down.
-The `τ` of `FAILR_LONG` can only balance two ends — fading an outage that has ended reasonably fast, without being thrown by a single sporadic failure. 45 minutes is the choice: a node that failed for 54 minutes and then recovered should not still be paying for it an hour later.
-`W` starts at 10, the weight of "ten clean checks": a cold start is "never seen failing", not "seen failing". Starting from zero, one failure would put `F(τ_L)` at `1.0` — right after startup, before the network is ready, every node's first check fails, and every node would carry a near-perfect estimate for an hour. The prior decays with time as well, so with enough history it can be ignored. With the cache file on, the restored history takes its place.
-It discriminates far less than delay does, and mostly breaks ties when delays are close, separating "fast but drops" from "slightly slower but steady"; it does not overturn "the fast one is still fastest".
+```sh
+w(a + b) = exp(−(a + b)/τ)
+         = exp(−a/τ) · exp(−b/τ)
+         = w(a) · w(b)
+```
+
+**Advancing `W`.** The state rests at `t₀` and the clock moves forward by `Δ = t − t₀`, so every check's weight is multiplied by the same factor:
+
+```sh
+wᵢ(t)  = exp(−(t − tᵢ)/τ)
+       = exp(−(t₀ − tᵢ)/τ) · exp(−Δ/τ)      # t − tᵢ = (t₀ − tᵢ) + Δ
+       = wᵢ(t₀) · w(Δ)
+W(t)   = Σ wᵢ(t)
+       = w(Δ) · Σ wᵢ(t₀)                    # w(Δ) does not depend on i, so it factors out
+       = w(Δ) · W(t₀)
+```
+
+So `W` needs only `(W(t₀), Δ)`; no check has to be kept.
+
+**Advancing `Q`.** `Q` is the sum of squared weights. Squaring distributes over multiplication, `(xy)² = x²y²`, so the same factorisation holds term by term:
+
+```sh
+wᵢ(t)² = (wᵢ(t₀) · w(Δ))²
+       = wᵢ(t₀)² · w(Δ)²
+Q(t)   = Σ wᵢ(t)²
+       = w(Δ)² · Σ wᵢ(t₀)²                  # this factor does not depend on i either
+       = w(Δ)² · Q(t₀)
+```
+
+The joining law survives squaring, with `w̃(Δ) = w(Δ)²`:
+
+```sh
+w̃(a + b) = w(a + b)² = (w(a) · w(b))² = w(a)² · w(b)² = w̃(a) · w̃(b)
+```
+
+`Q` is therefore the same kind of joinable quantity as `W`, only its rate is `w²` instead of `w`. A new check arrives with weight 1 and square 1, so both sums add 1:
+
+```sh
+decay = exp(−Δ/τ)
+W'    = decay  · W + 1
+Q'    = decay² · Q + 1
+```
+
+**`Q` is `W` at half the horizon.** Written back as an exponential:
+
+```sh
+wᵢ(τ)² = exp(−2(t − tᵢ)/τ)
+       = exp(−(t − tᵢ)/(τ/2))
+       = wᵢ(τ/2)
+Q(τ)   = Σ wᵢ(τ)²
+       = Σ wᵢ(τ/2)
+       = W(τ/2)
+```
+
+The sum of squared weights over `τ` is the sum of weights over `τ/2`. `W` caches at any horizon, so `Q` does too, and its multiplier `exp(−Δ/(τ/2)) = w(Δ)²` is the one derived above. More generally:
+
+```sh
+Σ wᵢ(τ)^k = W(τ/k)  # the k-th power sum is the weight sum at a horizon k times shorter
+```
+
+Power sums are the only family that joins this way: advancing `Σ φ(wᵢ)` from a cache requires `φ(w(a) · w(b)) = φ(w(a)) · φ(w(b))`, whose continuous solutions are `φ(x) = x^k`. `W` is `k = 1`, `Q` is `k = 2`.
 
 ## Tolerance Band
 
@@ -214,9 +286,11 @@ The more samples, the smaller `1/√n`, and the closer `band` is to `tolerance`,
 
 The first layer is what a band is for. It asks "could this node be as good as the best one", and its purpose is not to lose a good node over measurement noise. The deviation of `PRES` is sampling noise, symmetric, and one slow check does not make the node slow — being lenient with it is right. `BAD` does not ask about speed, it asks **whether the node breaks**, and the two mistakes cost differently: letting through a node that fails costs real bad requests; wrongly dropping a good node costs one candidate, and there are thirty of them.
 
-The second layer is how it behaves on small samples. `BAD` is a share, and its binomial standard error `√(BAD(1−BAD)/ALL)` equals zero exactly when `BAD` is zero (the failure part, being age-weighted, does the same). Put it in the band and the width would depend on whether the best node happened to hit one bad check this round, rather than on how well it was measured — which is plainly wrong.
+The second layer is how it behaves on small samples. `BAD` is a share, and the standard error of a weighted share `√(BAD × (1 − BAD) × Q/W²)` equals zero exactly when `BAD` is zero. Put it in the band and the width would depend on whether the best node happened to hit one bad check this round, rather than on how well it was measured — which is plainly wrong.
 
 The error of `BAD` is not lost; it is used in hysteresis: there the subject is a known node, the goal is not to be interrupted by one fluctuation, and the question is "how much worse could it be" — the opposite. The two places estimate separately and share nothing.
+
+Putting it in hysteresis is not enough on its own: the `SCORE_SE` of hysteresis is capped at `BAND`, and a cap does not make the error of the share go away. The real fix is to estimate `BAD` itself over a long enough horizon, rather than let the band absorb it, see "Why BAD Is Estimated Steady".
 
 The band compares two scores, the candidate and the best, so the error must be computed from two estimates too. Each side has its own `SCORE_NOISE`, they are independent, and the difference is `√2 × SCORE_NOISE` uncertain; allowing two standard errors makes the margin `2√2 × SCORE_NOISE`. There is one simplification here: the band does not know which node will actually be compared, so it can only assume the candidate is measured as well as the best one — the two terms are then equal, a special case of the two-node difference formula.
 
@@ -250,10 +324,10 @@ The score of `idle` is `1000 × (PRES + 0.5 × BAD)`. The error of `PRES` needs 
 ```
 PRES     = MED / FLOOR                     # FLOOR is a constant within a round
 SE(PRES) = SE(MED) / FLOOR
-SE(BAD)  = √( BAD × (1 − BAD) / ALL )      # binomial standard error of a proportion
+SE(BAD)  = √( BAD × (1 − BAD) × Q(τ_B)/W(τ_B)² )  # error of a weighted share
 ```
 
-`SE(BAD)` does not depend on `σ`, only on `BAD` and the number of attempts; it is zero when `BAD` is zero. Its denominator is all attempts rather than successes: failures are already in the numerator, and shrinking the denominator would narrow the error. The failure part is age-weighted, so its effective sample is `(Σw)² / Σw²`, smaller than `ALL`; using `ALL` here is an approximation.
+`SE(BAD)` does not depend on `σ`, only on `BAD` and the weights of its horizon: `W(τ_B) = Σw` is the weight of every check, failures included, and `Q(τ_B) = Σw²` the sum of their squares; failures are already in the numerator of `B(τ_B)`, so the denominator no longer shrinks. The weight and its square give the variance of the weighted share directly, with no need to fold it into an "effective sample size"; the longer the horizon, the larger `W`, and the smaller `SE(BAD)`.
 
 The bias of `FLOOR` is systematic (a minimum reads low, in the same direction for every node), so it stays out of the standard error. The error of `PRES` is absolute: a node constantly queueing 10% and a node that hardly queues share the same error scale, which depends only on `σ`, `FLOOR` and `n`. A round that breaks a record can move `FLOOR` down, and `PRES` then carries a little of the new minimum's noise; that only happens when a record is broken, in one direction, so the error model stays centred on `MED`.
 
@@ -299,13 +373,13 @@ The sample standard deviation is the usual measure of spread, but it does not wo
 
 `DEV` still measures deviation from the median, but as a linear average, so no spike moves the centre. A node alternating between 200ms and 800ms still has a large `DEV`; this is not ignoring instability, it is refusing to let one sample decide. Today it is used in reports and not in ranking.
 
-Both ratios of `idle` are linear or counted, with no squares: `PRES` is a ratio, the slow-check part of `BAD` counts occurrences, and the failure part is age-weighted with weights no greater than 1, so one extreme value counts once. They do not measure "how much it swings within the window" but "how far below its own best it is, how often, and how recently". The two things can show the same spread in a window and still mean different things: a node alternating between 200ms and 800ms has a median near 500 with a floor still at 200, so `PRES` is about 1.5 and `BAD` about half; a node steady at 800ms has a floor of 800 too, so both ratios are zero — it has never been faster, so the slowness is not queueing. **`idle` picks the latter.** A steady slowness is a known cost that `max_rtt` can handle; a delay that comes and goes is not, because there is no way to plan around traffic that is fast and slow by turns.
+Both ratios of `idle` are linear or counted, with no squares: `PRES` is a ratio, and `BAD` is the age-weighted share of bad checks, failures included, with weights no greater than 1, so one extreme value counts once. They do not measure "how much it swings within the window" but "how far below its own best it is, how often, and how recently". The two things can show the same spread in a window and still mean different things: a node alternating between 200ms and 800ms has a median near 500 with a floor still at 200, so `PRES` is about 1.5 and `BAD` about half; a node steady at 800ms has a floor of 800 too, so both ratios are zero — it has never been faster, so the slowness is not queueing. **`idle` picks the latter.** A steady slowness is a known cost that `max_rtt` can handle; a delay that comes and goes is not, because there is no way to plan around traffic that is fast and slow by turns.
 
 The standard deviation is not banished: `quick` still uses it to estimate score noise, it just is not the ranking score itself.
 
 ### Why Trends Are Not Part of the Score
 
-The samples in a window have an order, yet none of `MED`, `PRES`, `JIT` or `DEV` looks at it: shuffle them however you like and they come out the same. So a node that has been getting worse for ten minutes reads exactly like a node that has always been that way, as long as the distribution matches. The slow-check part of `BAD` does not look at order either, but its failure part is age-weighted, so `BAD` distinguishes "failed just now" from "failed long ago" — that is exactly why the recent failure rate exists.
+The samples in a window have an order, yet none of `MED`, `PRES`, `JIT` or `DEV` looks at it: shuffle them however you like and they come out the same. So a node that has been getting worse for ten minutes reads exactly like a node that has always been that way, as long as the distribution matches. The checks of `BAD` do not look at order either, but the long-horizon estimate is age-weighted, so `BAD` distinguishes "fell short just now" from "fell short long ago" — that is exactly why the weights are by age.
 
 `PRES` and `BAD` cover part of it, but differently: they do not compare earlier with later inside the window, they compare **now with the historical best**. A node going from 200ms to 600ms has `MED` at 600 at once and `FLOOR` still at 200, so `PRES` jumps to 2.0 without waiting for a trend to build; a node going back from 600ms to 200ms has `FLOOR` drop to 200 with it and `PRES` returns near zero at once, with no grudge from the past. **So direction needs no separate machinery: `FLOOR` only moves down, an improvement is recognised immediately and a deterioration is paid immediately.**
 
@@ -341,11 +415,11 @@ The number of slots sets the time resolution, and how many probes each slot hold
 
 **Sudden changes.** While a node is steady or changes slowly, the baseline moves by one slot's worth per round, because only one slot of 30 minutes is replaced. For a node that gets 144ms slower each day: expiring everything at once is a 144ms jump, while with slots the change spreads over 48 updates in a day, about 11ms each. **A sudden change — a new line, a new machine — still jumps**: when the last old reading is overwritten, the minimum has to fall to the next one, and the jump is the size of the change itself. That is the price of forgetting old data, not noise that smoothing could remove.
 
-**Starting up.** The first round writes its fastest check, so `FLOOR` is `MIN` from the start and needs no fallback. The floor then fills one slot at a time and takes 24 hours to cover a day. With the cache file on, a restart carries on with the whole day of slots and the long-run failure rate; without it (not enabled, the target or path changed, the record expired) a restart starts from zero as it always did. While it fills, each slot covers fewer times of day and the floor tends to read high — the cost of forgetting old data; the ranking still works.
+**Starting up.** The first round writes its fastest check, so `FLOOR` is `MIN` from the start and needs no fallback. The floor then fills one slot at a time and takes 24 hours to cover a day. With the cache file on, a restart carries on with the whole day of slots, the long-run failure rate and the weights of `BAD`; without it (not enabled, the target or path changed, the record expired) a restart starts from zero as it always did. While it fills, each slot covers fewer times of day and the floor tends to read high — the cost of forgetting old data; the ranking still works.
 
-### Why Only the Floor and the Failure Rate Are Cached
+### Why the Floor, the Failure Rate and the Weights of BAD Are Cached
 
-Only two pieces of state live outside the window: the baseline and the long-run failure rate. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` is restored from the cache, so the score still holds down a node that just failed. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only `sampling` checks (`sampling × interval`), while one piece looks back 24 hours and the other `τ = 45` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` has no evidence until the node **fails again**.
+Three pieces of state live outside the window: the baseline, the long-run failure rate and the long-run BAD. `FAILR_NEAR` is computed from the timestamps of every check in the window and needs no extra storage; so the cache still holds only `FAILR_LONG` as failure state, while `FAILR_NEAR`, `MED` and `JIT` are window statistics that can be rebuilt. After a restart the window is empty and `FAILR_NEAR` starts at zero; `FAILR_LONG` and `BAD` are restored from the cache, so the score still holds down a node that just failed or fell short. Making the gate exact across restarts would require storing `FAIL_NEAR` together with a timestamp — two numbers, not a merge of the two horizons. The window holds only `sampling` checks (`sampling × interval`), while the other pieces look back 24 hours, `τ = 45` minutes and `τ_B = 90` minutes. A restart is therefore very lopsided: the window rebuilds in minutes, `FLOOR` waits for the next daily trough, and `FAILR_LONG` and `BAD` have no evidence until the node **fails or falls short again**.
 
 The samples of the window are not kept — twenty minutes rebuilds them, while holding on to those hundreds of checks would take two orders of magnitude more space.
 
@@ -373,11 +447,38 @@ The two parts **have to stay separate**, because they catch different faults:
 
 Keep only one of them and the other kind of fault slips through.
 
+### Why BAD Is Estimated Steady
+
+`BAD` is a weighted share; to see the scale, look first at an equal-weight window: a share counted over 10 checks carries binomial noise:
+
+```sh
+SE(BAD_window) = √( BAD × (1 − BAD) / n )   # equal-weight window, for the scale only
+```
+
+At `BAD ≈ 0.2` and `n = 10` it is about 0.13, which times `0.5 × 1000` is 65 points — more than the default `tolerance = 50`. A node that has not changed at all can move its idle score past a band because this round happened to catch one more bad check.
+
+In two hours of live data over 35 nodes, across the 16 nodes with `BAD > 0`, the share of the current 10-check window against the share over a 65-check horizon differed by a median of 0.128 (64 points), a 90th percentile of 0.377 (189 points) and a maximum of 0.507 (254 points). The 19 nodes with `BAD = 0` do not have this problem — the standard error of a share of zero is zero too.
+
+So the `BAD` in the score cannot count only the current `sampling` checks; it is estimated over a long horizon:
+
+```sh
+BAD     = B(τ_B) / W(τ_B)
+SE(BAD) = √( BAD × (1 − BAD) × Q(τ_B) / W(τ_B)² )
+```
+
+The numerator `B(τ_B)` is the weight of the bad checks, failures included, and the denominator `W(τ_B)` the weight of every check over the same horizon, with `Q(τ_B) = Σw²` the sum of their squares. A check is bad by the floor the node had **when the check arrived**: the floor moves later, and a bad check already recorded is not re-judged because the floor dropped afterwards, or the history would move with it. `SE(BAD)` is computed from these three sums directly, with no need to fold them into an "effective sample size". `τ_B` is taken long enough that `SE(BAD)` is small: 90 minutes by default, where ten equal checks give a standard error of 0.135 (68 points), thirty give 0.078 (39) and sixty give 0.055 (28). A longer horizon would make `BAD` too slow to follow the node, so this is a steady estimate, not a frozen one.
+
+Nodes with `BAD = 0` are unaffected: the steady estimate is zero too. `SE(BAD)` also collapses to zero at `BAD = 1`, but a node that reaches 1 already scores above 500, far from any band, and is not kept by hysteresis. The nodes that need the horizon are the ones with some bad checks that are not yet steady — exactly the ones that push their score back and forth beyond `PRES`.
+
+The long horizon changes `SE(BAD)` in hysteresis too: it uses the error of a weighted sum, `√( BAD × (1 − BAD) × Q(τ_B)/W(τ_B)² )`, not the equal-weight binomial formula of the window; otherwise hysteresis would compute the error of `BAD` as if it came from ten checks and stay too narrow. The formula block above is written that way.
+
+Why not let the band absorb this noise? Because the band asks "could this node be as good as the best one", and putting the binomial noise of a share into it would make its width depend on whether this round happened to catch one bad check; and `BAD` enters the score itself, so no band can undo a score that has already moved. Making `BAD` steady is what lets the score settle first.
+
 ### Distribution Assumptions and Resampling
 
-The coefficients above come from a normal approximation, and the measured delays are not normal: skewness is usually 3–4, excess kurtosis in the teens, and the tail is thick and long. The formulas are therefore only approximations — on this data they overstate the `quick` noise by about 15%, the `idle` noise by about 28%, and the `JIT` term by about 70%.
+The coefficients above come from a normal approximation, and the measured delays are not normal: skewness is usually 3–4, excess kurtosis in the teens, and the tail is thick and long. The formulas are therefore only approximations — on this data they overstate the `quick` noise by about 15%, the `idle` noise by about 28%, and the `JIT` term by about 70%. Those ratios were measured on the old window `BAD`; now that `BAD` reads a long `τ_B` horizon, the split between `SE(PRES)` and `SE(BAD)` changes, and the 28% of `idle` has to be measured again rather than carried over.
 
-To avoid assuming a distribution, one can **resample** (bootstrap): draw the window's checks with replacement 128 times, price the whole score on each draw, and take the standard deviation of those 128 scores. Whether that works can be checked by generating data from a known distribution and noise: with the true noise known, the ratio of the resampled estimate to it has a median of 0.8–1.1 across normal, lognormal, exponential, uniform, triangular `f(x)=x`, Cauchy and heavy-tailed mixtures. It costs about 20µs per node per ranking rebuild (about 0.7ms for 35 nodes); the current implementation does not use it and keeps the closed form.
+To avoid assuming a distribution, one can **resample** (bootstrap), but each term has to be drawn at its own time scale: `MED`, `JIT` and `PRES` from the sampling window; `BAD` from blocks over the `τ_B` horizon (blocks at least one sampling window long), or directly from the weighted variance `BAD(1−BAD)·Q(τ_B)/W(τ_B)²`. Resampling inside the 10-check window would read `BAD` as a window share and understate how steady it is. It costs about 20µs per node per ranking rebuild (about 0.7ms for 35 nodes); the current implementation does not use it and keeps the closed form.
 
 ## Debugging
 

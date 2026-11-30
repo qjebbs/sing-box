@@ -5,13 +5,6 @@ import (
 	"time"
 )
 
-// failurePrior is the evidence the estimate starts with, in checks: ten clean ones. A cold
-// start is a node nobody has seen fail, and the first check must not outweigh the ten that
-// follow it — a node whose very first check fails during a network blip would otherwise be
-// reported as failing every time for an hour. The prior is weighted like any other evidence
-// and fades with it, so once the history is long enough it makes no difference at all.
-const failurePrior = 10
-
 // longFailureTimeConstant is τ_L of the docs: how far back the long-run failure rate looks.
 // It is a duration rather than a number of checks on purpose: the same number of checks
 // covers a different stretch of time at 1m and at 5m, and this estimate is meant to describe
@@ -55,18 +48,22 @@ type longRunFailure struct {
 	longRunShare
 }
 
-// observe folds one check in.
-func (f *longRunFailure) observe(at time.Time, failed bool) {
-	f.longRunShare.observe(at, failed, longFailureTimeConstant, failurePrior)
+// observe folds one check in. The prior is what a cold start is read against, T_PRIOR/Δ:
+// a node nobody has seen fail, and the first check must not outweigh the ten that follow it
+// at the two-minute interval that number was written for, see sharePriorTime.
+func (f *longRunFailure) observe(at time.Time, failed bool, prior float64) {
+	f.longRunShare.observe(at, failed, longFailureTimeConstant, prior)
 }
 
 // ReplayFailureRateLong returns FAILR_LONG the storage would hold after the checks, which are
 // newest first like the history they come from. It is how a window cut out of that history
-// is given the same prior the group had when the window was current.
-func ReplayFailureRateLong(checks []*History) float64 {
+// is given the same prior the group had when the window was current, so the prior is sized
+// by the same interval the checks were taken at.
+func ReplayFailureRateLong(checks []*History, interval time.Duration) float64 {
+	prior := priorOf(interval)
 	var rate longRunFailure
 	for i := len(checks) - 1; i >= 0; i-- {
-		rate.observe(checks[i].Time, checks[i].Delay == Failed)
+		rate.observe(checks[i].Time, checks[i].Delay == Failed, prior)
 	}
 	return rate.rate()
 }

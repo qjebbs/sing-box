@@ -116,8 +116,9 @@ func (o *ScoreObjective) EvaluateWindows(series []WindowSeries, options WindowOp
 	for _, node := range series {
 		longest = max(longest, len(node.Checks))
 	}
+	interval := checkInterval(series)
 	evaluation := WindowEvaluation{
-		Interval: checkInterval(series),
+		Interval: interval,
 		Nodes:    len(series),
 		Checks:   longest,
 		Ahead:    ahead,
@@ -179,7 +180,7 @@ func (o *ScoreObjective) evaluateSize(
 	step := max(1, positions/maxEvaluationPositions)
 	var rhos, pools, agreements, exacts []float64
 	for offset := ahead; offset < ahead+positions; offset += step {
-		measured := o.measureAt(series, size, offset, ahead)
+		measured := o.measureAt(series, size, offset, ahead, interval)
 		if len(measured) < minEvaluationNodes {
 			continue
 		}
@@ -198,8 +199,8 @@ func (o *ScoreObjective) evaluateSize(
 		return WindowResult{}, false
 	}
 	rho := meanOf(rhos)
-	reaction, reactions := o.reactionOf(series, size, ahead, longest)
-	recovery, recoveries := o.recoveryOf(series, size, ahead, longest)
+	reaction, reactions := o.reactionOf(series, size, ahead, longest, interval)
+	recovery, recoveries := o.recoveryOf(series, size, ahead, longest, interval)
 	return WindowResult{
 		Stride:     size.Stride,
 		Samples:    size.Samples,
@@ -233,18 +234,20 @@ type measuredNode struct {
 
 // measureAt prices every node over the window at offset and over the checks that follow
 // it, skipping the nodes one of the two windows has nothing to say about.
-func (o *ScoreObjective) measureAt(series []WindowSeries, size WindowSize, offset int, ahead int) []measuredNode {
+func (o *ScoreObjective) measureAt(
+	series []WindowSeries, size WindowSize, offset int, ahead int, interval time.Duration,
+) []measuredNode {
 	measured := make([]measuredNode, 0, len(series))
 	for index, node := range series {
 		window := node.checksStrided(offset, size)
 		if len(window) == 0 {
 			continue
 		}
-		stats := node.statsOf(window, node.longRunAt(offset))
+		stats := node.statsOf(window, node.longRunAt(offset, interval))
 		if stats.Succeeded() == 0 {
 			continue
 		}
-		future := node.statsOf(node.Checks[offset-ahead:offset], node.longRunAt(offset-ahead))
+		future := node.statsOf(node.Checks[offset-ahead:offset], node.longRunAt(offset-ahead, interval))
 		if future.Succeeded() == 0 {
 			continue
 		}
@@ -266,14 +269,16 @@ func (o *ScoreObjective) measureAt(series []WindowSeries, size WindowSize, offse
 // measuredWindowAt prices every node over the window at offset alone: a window older than
 // the horizon has no complete future left to be measured against, but it still has a pool,
 // and that pool is what a group would have served from at the time.
-func (o *ScoreObjective) measuredWindowAt(series []WindowSeries, size WindowSize, offset int) []measuredNode {
+func (o *ScoreObjective) measuredWindowAt(
+	series []WindowSeries, size WindowSize, offset int, interval time.Duration,
+) []measuredNode {
 	measured := make([]measuredNode, 0, len(series))
 	for index, node := range series {
 		window := node.checksStrided(offset, size)
 		if len(window) == 0 {
 			continue
 		}
-		stats := node.statsOf(window, node.longRunAt(offset))
+		stats := node.statsOf(window, node.longRunAt(offset, interval))
 		if stats.Succeeded() == 0 {
 			continue
 		}
@@ -321,12 +326,13 @@ func (s WindowSeries) statsOf(checks []*healthcheck.History, longRun float64) he
 // longRunAt returns the failure estimate the storage held when the check at offset was the
 // newest one: everything from there back, replayed, see healthcheck.ReplayFailureRateLong. A
 // history that does not reach behind the window has nothing to replay and reports no
-// estimate, which is what a group that keeps only its sampling would have had.
-func (s WindowSeries) longRunAt(offset int) float64 {
+// estimate, which is what a group that keeps only its sampling would have had. The interval
+// sizes the prior the replay starts from, the same way the group's own storage does.
+func (s WindowSeries) longRunAt(offset int, interval time.Duration) float64 {
 	if offset >= len(s.Checks) {
 		return 0
 	}
-	return healthcheck.ReplayFailureRateLong(s.Checks[offset:])
+	return healthcheck.ReplayFailureRateLong(s.Checks[offset:], interval)
 }
 
 // poolMembers returns the nodes the selection made of the window would consider, and those
@@ -401,13 +407,13 @@ func jaccardOf(a, b map[int]struct{}) float64 {
 // include the node, so the answer is about a node that was being served. A node still in
 // the pool ahead checks later returns ahead+1, the horizon of the report.
 func (o *ScoreObjective) reactionOf(
-	series []WindowSeries, size WindowSize, ahead int, longest int,
+	series []WindowSeries, size WindowSize, ahead int, longest int, interval time.Duration,
 ) (float64, int) {
 	limit := longest - size.Samples*size.Stride
 	if limit < 1 {
 		return 0, 0
 	}
-	known := newPools(o, series, size, limit+1)
+	known := newPools(o, series, size, limit+1, interval)
 	var lags []float64
 	for index, node := range series {
 		for check := 0; check+1 < len(node.Checks); check++ {
@@ -448,7 +454,7 @@ func (o *ScoreObjective) reactionOf(
 // burst can take that long to decay, and the window is the bound after which the failure
 // stops being counted at all.
 func (o *ScoreObjective) recoveryOf(
-	series []WindowSeries, size WindowSize, ahead int, longest int,
+	series []WindowSeries, size WindowSize, ahead int, longest int, interval time.Duration,
 ) (float64, int) {
 	limit := longest - size.Samples*size.Stride
 	if limit < 1 {
@@ -461,7 +467,7 @@ func (o *ScoreObjective) recoveryOf(
 	if horizon > limit {
 		return 0, 0
 	}
-	known := newPools(o, series, size, limit+1)
+	known := newPools(o, series, size, limit+1, interval)
 	var lags []float64
 	for index, node := range series {
 		dropped := false
@@ -506,14 +512,18 @@ type pools struct {
 	objective *ScoreObjective
 	series    []WindowSeries
 	size      WindowSize
-	known     map[int]map[int]struct{}
+	// interval is the spacing of the checks the pools are read from, which sizes the prior
+	// of the replayed failure estimate.
+	interval time.Duration
+	known    map[int]map[int]struct{}
 }
 
-func newPools(o *ScoreObjective, series []WindowSeries, size WindowSize, capacity int) *pools {
+func newPools(o *ScoreObjective, series []WindowSeries, size WindowSize, capacity int, interval time.Duration) *pools {
 	return &pools{
 		objective: o,
 		series:    series,
 		size:      size,
+		interval:  interval,
 		known:     make(map[int]map[int]struct{}, capacity),
 	}
 }
@@ -524,7 +534,7 @@ func (p *pools) at(offset int) map[int]struct{} {
 	if cached, ok := p.known[offset]; ok {
 		return cached
 	}
-	measured := p.objective.measuredWindowAt(p.series, p.size, offset)
+	measured := p.objective.measuredWindowAt(p.series, p.size, offset, p.interval)
 	var window map[int]struct{}
 	if len(measured) >= minEvaluationNodes {
 		window, _ = p.objective.poolMembers(measured)

@@ -6,15 +6,20 @@ import (
 	"time"
 )
 
+// testPrior is T_PRIOR / Δ at the two minutes the prior was written for: ten clean checks.
+// The tests that read how a check is weighed use it so the arithmetic stays in whole checks;
+// how the prior follows the interval is TestPriorIsADuration.
+const testPrior = 10
+
 func TestBadStartsFromAPrior(t *testing.T) {
 	t.Parallel()
 	// The first check is folded into ten clean ones: a cold node is one nobody has seen
 	// fall short, not one that fell short on every check it ever had.
 	at := time.Now()
 	var bad longRunBad
-	bad.observe(at, false)
+	bad.observe(at, false, testPrior)
 	estimate, _ := bad.estimate()
-	if estimate.Sum != 0 || estimate.Weight != badPrior+1 || estimate.Square != badPrior+1 {
+	if estimate.Sum != 0 || estimate.Weight != testPrior+1 || estimate.Square != testPrior+1 {
 		t.Fatalf("want ten clean checks and one observed, got %+v", estimate)
 	}
 	if rate := estimate.Rate(); rate != 0 {
@@ -23,10 +28,10 @@ func TestBadStartsFromAPrior(t *testing.T) {
 
 	// The first check being bad is one bad against the ten clean ones: 1/11, not 1.
 	var first longRunBad
-	first.observe(at, true)
+	first.observe(at, true, testPrior)
 	firstEstimate, _ := first.estimate()
-	if rate := firstEstimate.Rate(); math.Abs(rate-1.0/(badPrior+1)) > 1e-12 {
-		t.Fatalf("want the first bad check to read %v, got %v", 1.0/(badPrior+1), rate)
+	if rate := firstEstimate.Rate(); math.Abs(rate-1.0/(testPrior+1)) > 1e-12 {
+		t.Fatalf("want the first bad check to read %v, got %v", 1.0/(testPrior+1), rate)
 	}
 }
 
@@ -37,13 +42,13 @@ func TestBadWeighsChecksByAge(t *testing.T) {
 	// weight, which is what the error of the share needs.
 	at := time.Now()
 	var bad longRunBad
-	bad.observe(at, false)
-	bad.observe(at.Add(badTimeConstant), true)
+	bad.observe(at, false, testPrior)
+	bad.observe(at.Add(badTimeConstant), true, testPrior)
 	estimate, _ := bad.estimate()
 	decay := math.Exp(-1)
-	wantWeight := decay*(badPrior+1) + 1
+	wantWeight := decay*(testPrior+1) + 1
 	wantSum := 1.0
-	wantSquare := decay*decay*(badPrior+1) + 1
+	wantSquare := decay*decay*(testPrior+1) + 1
 	if math.Abs(estimate.Weight-wantWeight) > 1e-9 ||
 		math.Abs(estimate.Sum-wantSum) > 1e-9 ||
 		math.Abs(estimate.Square-wantSquare) > 1e-9 {
@@ -141,5 +146,50 @@ func TestStatsBadRateReadsTheLongRun(t *testing.T) {
 	wantError := math.Sqrt(0.1 * 0.9 / 10)
 	if err := stats.BadStandardError(); math.Abs(err-wantError) > 1e-12 {
 		t.Fatalf("want the long-run error %v, got %v", wantError, err)
+	}
+}
+
+func TestPriorIsADuration(t *testing.T) {
+	t.Parallel()
+	// The prior is a span of clean checks rather than ten of them. It is a lump of weight
+	// that decays with everything else, so what it sets is the warm-up: how long an estimate
+	// stays pulled towards clean before the checks outweigh it. Counted in checks, that
+	// warm-up grows with the interval; as a span it is the same at any spacing.
+	if got := priorOf(2 * time.Minute); got != 10 {
+		t.Fatalf("want ten clean checks at two minutes, got %v", got)
+	}
+	if got := priorOf(0); got != 1 {
+		t.Fatalf("want an unknown interval to stand for one check, got %v", got)
+	}
+
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	const elapsed = 30 * time.Minute
+	warmUp := func(prior func(time.Duration) float64) []float64 {
+		var rates []float64
+		for _, interval := range []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute} {
+			var bad longRunBad
+			for at := base; at.Sub(base) < elapsed; at = at.Add(interval) {
+				bad.observe(at, true, prior(interval))
+			}
+			estimate, _ := bad.estimate()
+			rates = append(rates, estimate.Rate())
+		}
+		return rates
+	}
+
+	// A node that falls short on every check reads the same way at every interval: the same
+	// span of clean history is left behind, whatever the spacing was.
+	spanned := warmUp(priorOf)
+	for _, rate := range spanned {
+		if math.Abs(rate-spanned[0]) > 5e-2 {
+			t.Fatalf("want one warm-up at every interval, got %v", spanned)
+		}
+	}
+
+	// Ten checks are a span only at two minutes: at a long interval they keep the estimate
+	// pulled towards clean for much longer, so the same node would read far lower.
+	counted := warmUp(func(time.Duration) float64 { return 10 })
+	if counted[len(counted)-1] > counted[0]/2 {
+		t.Fatalf("want ten checks to hold the estimate down much longer at a long interval, got %v", counted)
 	}
 }
